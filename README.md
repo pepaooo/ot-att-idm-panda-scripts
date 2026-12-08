@@ -260,7 +260,8 @@ checks this converter.
 XML from the same response. Python 3.9+ is required; no extra packages are needed.
 
 ```bash
-python3 export_vendor_catalog.py --token 'YOUR_VALID_TOKEN' --output-dir reports
+python3 export_vendor_catalog.py --token 'YOUR_VALID_TOKEN' \
+  --short-name-from-cve --output-dir reports
 ```
 
 The default URL is `https://panda.att.com.mx/apiQA/v1/catalogs/vendors`. To specify
@@ -269,8 +270,22 @@ an endpoint explicitly:
 ```bash
 python3 export_vendor_catalog.py --token 'YOUR_VALID_TOKEN' \
   --url 'https://panda.att.com.mx/apiQA/v1/catalogs/vendors' \
-  --output-dir reports
+  --short-name-from-cve --output-dir reports
 ```
+
+`--short-name-from-cve` is the explicit temporary workaround while the API does
+not supply `shortName`. It fills every output `shortName` with that vendor's exact
+`cve`, overriding any API `shortName` value. There is no automatic fallback.
+
+Once the API supplies real short names, **remove the flag**:
+
+```bash
+python3 export_vendor_catalog.py --token 'YOUR_VALID_TOKEN' --output-dir reports
+```
+
+Without the flag, every record must contain a real nonblank string `shortName`;
+missing, null, empty, whitespace-only, or invalid values stop the export before
+either report is replaced. The actual string is used without trimming it.
 
 The token is obtained manually and supplied without the `Bearer ` prefix. Token
 handling follows the profile exporter's conventions above. This API is not
@@ -280,17 +295,22 @@ An expired token stops the export; supply a fresh token and rerun.
 
 The requested output directory is created if necessary and contains:
 
-- `vendors.csv`: UTF-8 CSV with exactly `cve,name,businessName` columns. JSON null
+- `vendors.csv`: UTF-8 CSV with exactly `cve,name,shortName,businessName` columns. JSON null
   business names become empty cells; an empty string also produces an empty cell.
-- `MT-Catalogo-vendors.xml`: UTF-8 XML with the `mapping-table` root, two `nocase`
-  columns (`id`, `name`), and one row per vendor: `cve` first, then `name`.
+- `MT-Catalogo-vendors.xml`: UTF-8 XML with the `mapping-table` root, three `nocase`
+  columns (`id`, `name`, `shortName`), and one row per vendor: `cve`, trimmed `name`,
+  then the resolved `shortName`.
 
-Both reports preserve record order, duplicates, and every string exactly,
-including leading/trailing spaces, Unicode, leading zeroes, quotes, and multiline
-values. CSV quoting and XML escaping handle punctuation automatically. No sorting,
-trimming, deduplication, or business-name substitution is performed. Additional
-object fields are ignored. An empty response array produces a header-only CSV
-and an XML table containing the two column definitions with no rows.
+Both reports trim leading and trailing whitespace from `name`, so
+`" UPI SOLUCIONES SA DE CV"` becomes `"UPI SOLUCIONES SA DE CV"`. Interior whitespace
+is preserved, including repeated spaces and interior newlines. The `cve`, actual
+`shortName`, and `businessName` strings retain their original values, including
+boundary spaces, Unicode, leading zeroes, quotes, and multiline values. The input
+records are not mutated. Record order and duplicates are preserved; no sorting or
+business-name substitution is performed. CSV quoting and XML escaping handle
+punctuation automatically. Other object fields are ignored. An empty response
+array produces the four-column CSV header and three XML column definitions with
+no rows in either mode.
 
 The default output directory is the current directory. Progress appears
 immediately on standard error: request start, followed by the validated vendor
@@ -300,8 +320,10 @@ headers, and response body are not printed.
 
 The entire response is validated before reports are opened. Invalid JSON, missing
 fields, wrong types, invalid Unicode/XML characters, and aliased output files
-cause an error. `cve` and `name` must be nonblank strings; `businessName` must be
-a string or null. HTTP/network/response-validation failures preserve existing
+cause an error. `cve`, `name`, and effective `shortName` must be nonblank strings;
+`businessName` must be a string or null. Original names are validated before
+trimming; invalid XML characters are rejected rather than silently removed.
+HTTP/network/response-validation failures preserve existing
 reports. Successful exports overwrite both files. Disk-write failures can leave
 partial outputs because the two writes are not a single transaction.
 

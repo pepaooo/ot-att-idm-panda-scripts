@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch PANDA vendors once and export CSV and XML while preserving string values."""
+"""Fetch PANDA vendors and export CSV/XML with trimmed names and resolved shortName."""
 
 import argparse
 import csv
@@ -16,7 +16,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 DEFAULT_URL = 'https://panda.att.com.mx/apiQA/v1/catalogs/vendors'
-CSV_FIELDS = ('cve', 'name', 'businessName')
+CSV_FIELDS = ('cve', 'name', 'shortName', 'businessName')
+REQUIRED_API_FIELDS = ('cve', 'name', 'businessName')
 
 
 class ExportError(Exception):
@@ -35,12 +36,13 @@ def valid_xml_text(value: str) -> bool:
                for char in value)
 
 
-def validate_vendors(payload) -> list:
-    """Validate the complete response without changing any record or string."""
+def validate_vendors(payload, short_name_from_cve: bool = False) -> list:
+    """Validate the response and normalize copies, leaving original records unchanged."""
     if not isinstance(payload, list):
         raise ExportError('Expected a JSON array of vendors.')
+    normalized = []
     for index, record in enumerate(payload, start=1):
-        if not isinstance(record, dict) or not set(CSV_FIELDS).issubset(record):
+        if not isinstance(record, dict) or not set(REQUIRED_API_FIELDS).issubset(record):
             raise ExportError(f'Vendor {index}: expected cve, name, and businessName fields.')
         for field in ('cve', 'name'):
             value = record[field]
@@ -51,16 +53,24 @@ def validate_vendors(payload) -> list:
         business = record['businessName']
         if business is not None and not isinstance(business, str):
             raise ExportError(f'Vendor {index}: businessName must be a string or null.')
+        short_name = record['cve'] if short_name_from_cve else record.get('shortName')
+        if not isinstance(short_name, str) or not short_name.strip():
+            raise ExportError(f'Vendor {index}: shortName must be a nonblank API string. '
+                              'Use --short-name-from-cve only for the temporary workaround.')
+        if not valid_xml_text(short_name):
+            raise ExportError(f'Vendor {index}: shortName contains invalid XML 1.0 text.')
+        output_record = dict(record, name=record['name'].strip(), shortName=short_name)
         try:
             for field in CSV_FIELDS:
-                if record[field] is not None:
-                    record[field].encode('utf-8')
+                if output_record[field] is not None:
+                    output_record[field].encode('utf-8')
         except UnicodeError:
             raise ExportError(f'Vendor {index}: invalid Unicode string.') from None
-    return payload
+        normalized.append(output_record)
+    return normalized
 
 
-def fetch_vendors(url: str, token: str) -> list:
+def fetch_vendors(url: str, token: str, short_name_from_cve: bool = False) -> list:
     """Perform one GET without pagination and return fully validated vendor records."""
     request = Request(url, headers={'Authorization': 'Bearer ' + token,
                                     'Accept': 'application/json'})
@@ -77,20 +87,21 @@ def fetch_vendors(url: str, token: str) -> list:
         raise ExportError('Network failure while fetching vendor catalog.') from None
     except (ValueError, UnicodeError):
         raise ExportError('Invalid JSON in the vendor response.') from None
-    vendors = validate_vendors(payload)
+    vendors = validate_vendors(payload, short_name_from_cve=short_name_from_cve)
     print(f'Received and validated {len(vendors)} vendors.', file=sys.stderr, flush=True)
     return vendors
 
 
 def build_mapping_table(vendors: list) -> bytes:
-    """Build the cve/name mapping with UTF-8 declaration and tab indentation."""
+    """Build the id/name/shortName mapping with UTF-8 declaration and tab indentation."""
     root = ET.Element('mapping-table')
-    for field in ('id', 'name'):
+    for field in ('id', 'name', 'shortName'):
         ET.SubElement(root, 'col-def', name=field, type='nocase')
     for vendor in vendors:
         row = ET.SubElement(root, 'row')
         ET.SubElement(row, 'col').text = vendor['cve']
         ET.SubElement(row, 'col').text = vendor['name']
+        ET.SubElement(row, 'col').text = vendor['shortName']
     ET.indent(root, space='\t')
     # XML parsers normalize literal CRs; references preserve the original values.
     body = ET.tostring(root, encoding='utf-8').replace(b'\r', b'&#13;')
@@ -123,7 +134,7 @@ def write_reports(vendors: list, output_dir: Path) -> None:
     writer = csv.writer(csv_buffer)
     writer.writerow(CSV_FIELDS)
     for vendor in vendors:
-        writer.writerow([vendor['cve'], vendor['name'],
+        writer.writerow([vendor['cve'], vendor['name'], vendor['shortName'],
                          '' if vendor['businessName'] is None else vendor['businessName']])
     csv_document = csv_buffer.getvalue().encode('utf-8')
     xml_document = build_mapping_table(vendors)
@@ -142,6 +153,8 @@ def main(argv=None) -> int:
     parser.add_argument('--url', default=DEFAULT_URL, help='Vendors endpoint URL (HTTPS)')
     parser.add_argument('--output-dir', type=Path, default=Path('.'),
                         help='Report directory (default: current directory)')
+    parser.add_argument('--short-name-from-cve', action='store_true',
+                        help='Temporary workaround: use cve for every shortName instead of the API value')
     args = parser.parse_args(argv)
     if not args.token or any(not 0x21 <= ord(char) <= 0x7E for char in args.token):
         parser.error('--token must be a nonempty raw ASCII token without whitespace or controls')
@@ -156,7 +169,7 @@ def main(argv=None) -> int:
     if not valid:
         parser.error('--url must be an HTTPS URL without credentials, controls, whitespace, or a fragment')
     try:
-        vendors = fetch_vendors(args.url, args.token)
+        vendors = fetch_vendors(args.url, args.token, short_name_from_cve=args.short_name_from_cve)
         write_reports(vendors, args.output_dir)
         print('Export completed successfully.', flush=True)
     except ExportError as exc:
