@@ -10,6 +10,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from catalog_auth import (AuthenticationError, add_auth_arguments, authenticate,
+                          validate_auth_arguments, validate_https_url)
 
 DEFAULT_URL = 'https://app.acme.com.mx/apiQA/v1/catalogs/profiles'
 REPORTS = {'template': 'templates.csv', 'area': 'areas.csv', 'level': 'levels.csv'}
@@ -141,36 +143,25 @@ def positive_integer(value):
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--token', required=True, help='Raw bearer token (without the Bearer prefix)')
+    add_auth_arguments(parser)
     parser.add_argument('--url', default=DEFAULT_URL, help='Profiles endpoint URL (HTTPS)')
     parser.add_argument('--page-size', type=positive_integer, default=100,
                         help='Requested profiles per page (default: 100)')
     parser.add_argument('--output-dir', type=Path, default=Path('.'),
                         help='Report directory (default: current directory)')
     args = parser.parse_args(argv)
-    if not args.token.strip() or any(char.isspace() for char in args.token):
-        parser.error('--token must be a nonempty raw token without whitespace')
+    validate_auth_arguments(parser, args)
+    if not validate_https_url(args.url):
+        parser.error('--url must be an HTTPS URL without credentials, controls, whitespace, or a fragment')
     try:
-        args.token.encode('ascii')
-    except UnicodeEncodeError:
-        parser.error('--token must contain ASCII characters')
-    try:
-        parts = urlsplit(args.url)
-        valid = (parts.scheme == 'https' and parts.hostname and parts.port != 0
-                 and not parts.username and not parts.password and not parts.fragment
-                 and not any(char.isspace() for char in args.url))
-    except ValueError:
-        valid = False
-    if not valid:
-        parser.error('--url must be an HTTPS URL without credentials or a fragment')
-    try:
-        profiles = fetch_profiles(args.url, args.token, args.page_size)
+        token = args.token if args.token is not None else authenticate(args.credentials_file, args.auth_url)
+        profiles = fetch_profiles(args.url, token, args.page_size)
         # Validate every record before replacing any existing JSON or CSV report.
         catalogs = extract_catalogs(profiles)
         write_profiles(profiles, args.output_dir)
         write_catalogs(catalogs, args.output_dir)
         print('Export completed successfully.', flush=True)
-    except ExportError as exc:
+    except (ExportError, AuthenticationError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 1
     except OSError:

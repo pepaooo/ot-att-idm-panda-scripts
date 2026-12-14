@@ -9,6 +9,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
+from test_catalog_auth import login_response
 import export_profile_catalogs as exporter
 
 
@@ -33,6 +34,60 @@ class ExportTests(unittest.TestCase):
     def collect(self, payload):
         self.opener.open.return_value = response(payload)
         return exporter.collect_catalogs('https://example.test/profiles', 'SECRET', 100)
+
+    def test_credentials_login_once_then_all_profile_pages(self):
+        self.opener.open.side_effect = [response(page([item()], 0, 2)), response(page([item()], 1, 2))]
+        with tempfile.TemporaryDirectory() as tmp, patch('catalog_auth.build_opener') as login:
+            credentials = Path(tmp) / 'credentials.json'
+            credentials.write_text(json.dumps({'username': 'user', 'password': 'PASSWORD'}))
+            login.return_value.open.return_value = login_response()
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = exporter.main(['--credentials-file', str(credentials),
+                                      '--auth-url', 'https://example.test/login',
+                                      '--url', 'https://example.test/profiles', '--output-dir', tmp])
+            self.assertEqual(code, 0, err.getvalue())
+            login.return_value.open.assert_called_once()
+            self.assertEqual(login.return_value.open.call_args.args[0].full_url, 'https://example.test/login')
+            self.assertEqual(self.opener.open.call_count, 2)
+            for call in self.opener.open.call_args_list:
+                self.assertEqual(call.args[0].get_header('Authorization'), 'Bearer SECRET_TOKEN')
+                self.assertTrue(call.args[0].full_url.startswith('https://example.test/profiles?'))
+            self.assertNotIn('SECRET_TOKEN', out.getvalue() + err.getvalue())
+            self.assertNotIn('PASSWORD', out.getvalue() + err.getvalue())
+
+    def test_login_failure_or_bad_credentials_preserve_reports(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('catalog_auth.build_opener') as login:
+            names = ('profiles.json', 'templates.csv', 'areas.csv', 'levels.csv')
+            for name in names:
+                (Path(tmp) / name).write_text('existing')
+            credentials = Path(tmp) / 'credentials.json'
+            for body in ('{"username":"user","password":"PASSWORD"}', 'INVALID PASSWORD'):
+                credentials.write_text(body)
+                login.return_value.open.side_effect = URLError('PASSWORD')
+                with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    code = exporter.main(['--credentials-file', str(credentials), '--output-dir', tmp])
+                self.assertEqual(code, 1)
+                self.assertNotIn('PASSWORD', out.getvalue() + err.getvalue())
+                for name in names:
+                    self.assertEqual((Path(tmp) / name).read_text(), 'existing')
+            self.opener.open.assert_not_called()
+
+    def test_auth_cli_errors_do_not_request(self):
+        with patch('catalog_auth.build_opener') as login:
+            for args in (['--token', 'SECRET', '--credentials-file', 'credentials.json'],
+                         ['--token', 'SECRET', '--auth-url', 'http://example.test']):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                    exporter.main(args)
+                self.assertEqual(caught.exception.code, 2)
+            login.assert_not_called()
+            self.opener.open.assert_not_called()
+
+    def test_raw_token_skips_login(self):
+        self.opener.open.return_value = response(page([]))
+        with tempfile.TemporaryDirectory() as tmp, patch('catalog_auth.build_opener') as login:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(exporter.main(['--token', 'SECRET', '--output-dir', tmp]), 0)
+            login.assert_not_called()
 
     def test_all_pages_unique_pairs_and_request(self):
         self.opener.open.side_effect = [

@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
+from test_catalog_auth import login_response
 import export_vendor_catalog as exporter
 
 
@@ -56,7 +57,7 @@ class VendorExportTests(unittest.TestCase):
         self.assertEqual(self.opener.open.call_count, 1)
         call = self.opener.open.call_args
         request = call.args[0]
-        self.assertEqual(request.full_url, 'https://panda.att.com.mx/apiQA/v1/catalogs/vendors')
+        self.assertEqual(request.full_url, 'https://app.acme.com.mx/apiQA/v1/catalogs/vendors')
         self.assertEqual(request.get_method(), 'GET')
         self.assertEqual(request.get_header('Authorization'), 'Bearer SECRET_TOKEN')
         self.assertEqual(request.get_header('Accept'), 'application/json')
@@ -69,6 +70,59 @@ class VendorExportTests(unittest.TestCase):
         self.assertEqual(self.run_cli(['--url', url])[0], 0)
         self.assertEqual(self.opener.open.call_args.args[0].full_url, url)
         self.assertEqual(self.opener.open.call_count, 1)
+
+    def test_credentials_login_then_vendor_get(self):
+        credentials = self.directory / 'credentials.json'
+        credentials.write_text(json.dumps({'username': 'user', 'password': 'PASSWORD'}))
+        with patch('catalog_auth.build_opener') as login:
+            login.return_value.open.return_value = login_response()
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = exporter.main(['--credentials-file', str(credentials),
+                                      '--auth-url', 'https://example.test/login',
+                                      '--url', 'https://example.test/vendors',
+                                      '--output-dir', str(self.directory)])
+            self.assertEqual(code, 0, err.getvalue())
+            login.return_value.open.assert_called_once()
+            self.assertEqual(login.return_value.open.call_args.args[0].full_url, 'https://example.test/login')
+            self.opener.open.assert_called_once()
+            request = self.opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, 'https://example.test/vendors')
+            self.assertEqual(request.get_header('Authorization'), 'Bearer SECRET_TOKEN')
+            self.assertNotIn('SECRET_TOKEN', out.getvalue() + err.getvalue())
+            self.assertNotIn('PASSWORD', out.getvalue() + err.getvalue())
+
+    def test_login_failure_or_bad_credentials_preserve_reports(self):
+        names = ('vendors.csv', 'MT-Catalogo-vendors.xml')
+        for name in names:
+            (self.directory / name).write_text('existing')
+        credentials = self.directory / 'credentials.json'
+        with patch('catalog_auth.build_opener') as login:
+            for body in ('{"username":"user","password":"PASSWORD"}', 'INVALID PASSWORD'):
+                credentials.write_text(body)
+                login.return_value.open.side_effect = URLError('PASSWORD')
+                with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    code = exporter.main(['--credentials-file', str(credentials),
+                                          '--output-dir', str(self.directory)])
+                self.assertEqual(code, 1)
+                self.assertNotIn('PASSWORD', out.getvalue() + err.getvalue())
+                for name in names:
+                    self.assertEqual((self.directory / name).read_text(), 'existing')
+            self.opener.open.assert_not_called()
+
+    def test_auth_cli_errors_do_not_request(self):
+        with patch('catalog_auth.build_opener') as login:
+            for args in (['--token', 'SECRET', '--credentials-file', 'credentials.json'],
+                         ['--token', 'SECRET', '--auth-url', 'http://example.test']):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                    exporter.main(args)
+                self.assertEqual(caught.exception.code, 2)
+            login.assert_not_called()
+            self.opener.open.assert_not_called()
+
+    def test_raw_token_skips_login(self):
+        with patch('catalog_auth.build_opener') as login:
+            self.assertEqual(self.run_cli()[0], 0)
+            login.assert_not_called()
 
     def test_csv_and_xml_trim_names_preserve_other_strings_order_and_duplicates(self):
         name = '  Área & <Core>, "A"\nNext\r\nMore\rEnd  '

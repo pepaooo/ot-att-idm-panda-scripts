@@ -2,14 +2,44 @@
 
 Requires Python 3. No packages need to be installed.
 
-Obtain a valid token manually, then run:
+Copy `credentials.example.json` to a location outside the checkout, such as
+`/etc/bulk_panda/credentials.json`, and replace its placeholders:
+
+```json
+{
+  "username": "user",
+  "password": "REPLACE_WITH_REAL_PASSWORD"
+}
+```
+
+Keep this file readable only by the account running the exporters:
+
+```bash
+chmod 600 /etc/bulk_panda/credentials.json
+```
+
+Run with the credentials file:
+
+```bash
+python3 export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json --output-dir reports
+```
+
+Each invocation logs in once by POSTing the username/password as JSON to
+`https://app.acme.com.mx/apiQA/auth-server/login`. It reads the bearer token from
+the response's `Authorization` header and keeps it in memory for the catalog
+requests. It does not save or print credentials or tokens. Use `--auth-url` to
+override the login endpoint independently of the catalog `--url`. Both endpoints
+require HTTPS; redirects are rejected, and each request has a 30-second timeout.
+Login failures stop the export before report files are opened.
+
+Alternatively, supply an existing token to skip login:
 
 ```bash
 python3 export_profile_catalogs.py --token 'YOUR_VALID_TOKEN' --output-dir reports
 ```
 
 Supply the token itself, without `Bearer `. The script adds the Authorization
-header; it does not obtain, refresh, save, or print tokens. Command-line arguments
+header; this mode does not log in or refresh tokens. Command-line arguments
 can be visible in shell history and process listings. For interactive Bash use,
 you can avoid putting the literal token in shell history:
 
@@ -25,7 +55,7 @@ The default endpoint is
 page size:
 
 ```bash
-python3 export_profile_catalogs.py --token 'YOUR_VALID_TOKEN' \
+python3 export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json \
   --url 'https://app.acme.com.mx/apiQA/v1/catalogs/profiles' \
   --page-size 100 --output-dir reports
 ```
@@ -33,7 +63,32 @@ python3 export_profile_catalogs.py --token 'YOUR_VALID_TOKEN' \
 The script starts at page zero and follows `number`, `totalPages`, and `last`
 metadata through all pages. Each request has a 30-second timeout. HTTPS is required;
 redirects are rejected. If the service redirects, pass its final HTTPS endpoint
-explicitly. An expired token stops the export; supply a fresh token and rerun.
+explicitly. An expired token stops the export; rerun to log in again (or supply
+a fresh token when using `--token`). There are no automatic retries or refreshes.
+
+For server use, deploy `catalog_auth.py` alongside both exporter scripts.
+Manual runs and cron use the same options. For example, with the project installed
+in `/opt/bulk_panda` and a writable report directory:
+
+```bash
+/usr/bin/python3 /opt/bulk_panda/export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports
+/usr/bin/python3 /opt/bulk_panda/export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports
+```
+
+Example crontab entries (daily at 02:00 and 02:15 in the server's timezone):
+
+```cron
+0 2 * * * /usr/bin/python3 /opt/bulk_panda/export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports >> /var/log/bulk_panda/profiles.log 2>&1
+15 2 * * * /usr/bin/python3 /opt/bulk_panda/export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports >> /var/log/bulk_panda/vendors.log 2>&1
+```
+
+Adjust these absolute paths for your server and create the log directory with
+write access for the cron account. The account must also be able to read the
+credentials and write the reports. No interactive input is needed. Progress goes
+to stderr and completion details to stdout. Exit codes are 0 for success, 1 for
+credential-file/login/export failures, and 2 for invalid command-line arguments.
+Use exactly one of `--credentials-file` and `--token`. Real credentials belong
+outside the checkout; the example file contains placeholders only.
 
 The output directory contains:
 
@@ -260,16 +315,16 @@ checks this converter.
 XML from the same response. Python 3.9+ is required; no extra packages are needed.
 
 ```bash
-python3 export_vendor_catalog.py --token 'YOUR_VALID_TOKEN' \
+python3 export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json \
   --short-name-from-cve --output-dir reports
 ```
 
-The default URL is `https://panda.att.com.mx/apiQA/v1/catalogs/vendors`. To specify
+The default URL is `https://app.acme.com.mx/apiQA/v1/catalogs/vendors`. To specify
 an endpoint explicitly:
 
 ```bash
-python3 export_vendor_catalog.py --token 'YOUR_VALID_TOKEN' \
-  --url 'https://panda.att.com.mx/apiQA/v1/catalogs/vendors' \
+python3 export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json \
+  --url 'https://app.acme.com.mx/apiQA/v1/catalogs/vendors' \
   --short-name-from-cve --output-dir reports
 ```
 
@@ -280,18 +335,19 @@ not supply `shortName`. It fills every output `shortName` with that vendor's exa
 Once the API supplies real short names, **remove the flag**:
 
 ```bash
-python3 export_vendor_catalog.py --token 'YOUR_VALID_TOKEN' --output-dir reports
+python3 export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json --output-dir reports
 ```
 
 Without the flag, every record must contain a real nonblank string `shortName`;
 missing, null, empty, whitespace-only, or invalid values stop the export before
 either report is replaced. The actual string is used without trimming it.
 
-The token is obtained manually and supplied without the `Bearer ` prefix. Token
-handling follows the profile exporter's conventions above. This API is not
+Authentication uses the same credentials-file login as the profile exporter
+above, including `--auth-url` and the optional `--token` alternative. This API is not
 paginated: the script makes one GET request without adding page/size parameters.
 HTTPS is required, redirects are rejected, and the request timeout is 30 seconds.
-An expired token stops the export; supply a fresh token and rerun.
+An expired token stops the export; rerun to log in again, or supply a fresh token
+when using `--token`.
 
 The requested output directory is created if necessary and contains:
 

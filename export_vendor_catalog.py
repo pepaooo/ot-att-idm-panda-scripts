@@ -11,11 +11,12 @@ import xml.etree.ElementTree as ET
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from catalog_auth import (AuthenticationError, add_auth_arguments, authenticate,
+                          validate_auth_arguments, validate_https_url)
 
-DEFAULT_URL = 'https://panda.att.com.mx/apiQA/v1/catalogs/vendors'
+DEFAULT_URL = 'https://app.acme.com.mx/apiQA/v1/catalogs/vendors'
 CSV_FIELDS = ('cve', 'name', 'shortName', 'businessName')
 REQUIRED_API_FIELDS = ('cve', 'name', 'businessName')
 
@@ -149,30 +150,22 @@ def write_reports(vendors: list, output_dir: Path) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--token', required=True, help='Raw bearer token (without the Bearer prefix)')
+    add_auth_arguments(parser)
     parser.add_argument('--url', default=DEFAULT_URL, help='Vendors endpoint URL (HTTPS)')
     parser.add_argument('--output-dir', type=Path, default=Path('.'),
                         help='Report directory (default: current directory)')
     parser.add_argument('--short-name-from-cve', action='store_true',
                         help='Temporary workaround: use cve for every shortName instead of the API value')
     args = parser.parse_args(argv)
-    if not args.token or any(not 0x21 <= ord(char) <= 0x7E for char in args.token):
-        parser.error('--token must be a nonempty raw ASCII token without whitespace or controls')
-    try:
-        parts = urlsplit(args.url)
-        valid = (parts.scheme == 'https' and parts.hostname and parts.port != 0
-                 and not parts.username and not parts.password and not parts.fragment
-                 and not any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F
-                             for char in args.url))
-    except ValueError:
-        valid = False
-    if not valid:
+    validate_auth_arguments(parser, args)
+    if not validate_https_url(args.url):
         parser.error('--url must be an HTTPS URL without credentials, controls, whitespace, or a fragment')
     try:
-        vendors = fetch_vendors(args.url, args.token, short_name_from_cve=args.short_name_from_cve)
+        token = args.token if args.token is not None else authenticate(args.credentials_file, args.auth_url)
+        vendors = fetch_vendors(args.url, token, short_name_from_cve=args.short_name_from_cve)
         write_reports(vendors, args.output_dir)
         print('Export completed successfully.', flush=True)
-    except ExportError as exc:
+    except (ExportError, AuthenticationError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
         return 1
     except (OSError, RuntimeError):
