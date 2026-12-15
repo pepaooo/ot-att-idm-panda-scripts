@@ -508,6 +508,7 @@ Input controls:
 | `--output-delimiter` | `tab` | Both assignment CSVs and review CSV delimiter |
 | `--idm-encoding` | `utf-8-sig` | Explicit IdM input encoding |
 | `--include-unmapped-users` | off | Include unmapped users in LDIF only |
+| `--omit-panda-attributes` | off | Omit both `CustApplications` and `DirXML-Associations` from LDIF |
 
 Delimiter options accept `tab`, `comma`, or one character other than newline,
 NUL, or double quote (reserved for CSV quoting). Large CSV cells are supported,
@@ -555,7 +556,7 @@ The LDIF uses application values for `cn`, `givenName`, `sn` (lastname), `mail`,
 and `fullName` (firstname + a space + lastname). `loginDisabled` comes from the
 application status as described above; IdM status is ignored. Fixed values
 include `CustApplications: PANDA` and the eight specified object classes.
-Every LDIF account, including an LDIF-only account, has exactly one association:
+By default, every LDIF account, including an LDIF-only account, has exactly one association:
 
 ```text
 DirXML-Associations: cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#<username>
@@ -563,6 +564,9 @@ DirXML-Associations: cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#<u
 
 The association uses the original application username, independently of the
 escaping used in its account DN. `CustPndVendor` and passwords are omitted.
+Add `--omit-panda-attributes` to omit both `CustApplications` and
+`DirXML-Associations` from every generated LDIF entry. This option can be combined
+with `--include-unmapped-users`; role assignments and review CSVs are unaffected.
 The file has `version: 1`, blank-separated entry records, and no `changetype`
 directives. DN escaping preserves special characters in usernames. LDIF base64
 encoding (`attribute:: ...`) preserves Unicode, line breaks, and other values

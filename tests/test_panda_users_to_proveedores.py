@@ -437,6 +437,26 @@ class ProveedoresTests(unittest.TestCase):
                          {'accepted': 3, 'assigned': 2, 'ldif_only': 1, 'skipped': 0,
                           'invalid_status': 1, 'omitted_managers': 1})
 
+    def test_omit_panda_attributes_only_removes_both_attributes_from_each_ldif_entry(self):
+        self.user_rows = [account('mapped', status='D'),
+                          account('unmapped', **{'template.key': 'missing'})]
+        self.save()
+        for flags in ([], ['--include-unmapped-users']):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.run_cli(flags)[0], 0)
+                original_entries = self.entries()
+                other_files = {name: (self.output / name).read_bytes() for name in OUTPUTS if name != 'proveedores.ldif'}
+                for entry in original_entries:
+                    self.assertIn('CustApplications', entry)
+                    self.assertIn('DirXML-Associations', entry)
+                code, _, err = self.run_cli([*flags, '--omit-panda-attributes'])
+                self.assertEqual(code, 0, err)
+                expected_entries = [{name: values for name, values in entry.items()
+                                     if name not in ('CustApplications', 'DirXML-Associations')}
+                                    for entry in original_entries]
+                self.assertEqual(self.entries(), expected_entries)
+                self.assertEqual({name: (self.output / name).read_bytes() for name in other_files}, other_files)
+
 
 if __name__ == '__main__':
     unittest.main()

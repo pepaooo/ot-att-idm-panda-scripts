@@ -156,14 +156,16 @@ def ldif_line(name: str, value: str) -> str:
     return '\n'.join(physical) + '\n'
 
 
-def render_ldif(accounts: list) -> bytes:
+def render_ldif(accounts: list, omit_panda_attributes: bool = False) -> bytes:
     document = ['version: 1\n\n']
     for account in accounts:
-        attributes = [('dn', account['dn']), ('cn', account['username']), ('CustApplications', 'PANDA'),
-                      ('DirXML-Associations', ASSOCIATION_DRIVER_DN + '#1#' + account['username']),
-                      ('fullName', account['firstname'] + ' ' + account['lastname']),
+        attributes = [('dn', account['dn']), ('cn', account['username'])]
+        if not omit_panda_attributes:
+            attributes.extend([('CustApplications', 'PANDA'),
+                               ('DirXML-Associations', ASSOCIATION_DRIVER_DN + '#1#' + account['username'])])
+        attributes.extend([('fullName', account['firstname'] + ' ' + account['lastname']),
                       ('givenName', account['firstname']), ('sn', account['lastname']),
-                      ('loginDisabled', {'E': 'FALSE', 'D': 'TRUE'}[account['status']]), ('mail', account['email'])]
+                      ('loginDisabled', {'E': 'FALSE', 'D': 'TRUE'}[account['status']]), ('mail', account['email'])])
         if account['managerDN'] is not None:
             attributes.append(('manager', account['managerDN']))
         attributes.extend(('objectClass', name) for name in OBJECT_CLASSES)
@@ -180,7 +182,8 @@ def render_csv(headers: tuple, rows: list, delimiter: str) -> bytes:
     return buffer.getvalue().encode('utf-8')
 
 
-def build_documents(accounts: list, review_rows: list, output_dir: Path, delimiter: str) -> dict:
+def build_documents(accounts: list, review_rows: list, output_dir: Path, delimiter: str,
+                    omit_panda_attributes: bool = False) -> dict:
     dns = [account['dn'] for account in accounts]
     if len(dns) != len(set(dns)):
         raise ConversionError('Accepted accounts must have distinct DNs.')
@@ -192,7 +195,7 @@ def build_documents(accounts: list, review_rows: list, output_dir: Path, delimit
             or [row['member'] for row in account_roles] != mapped_dns
             or not set(mapped_dns).issubset(dns)):
         raise ConversionError('Both assignment lists must match the mapped subset of LDIF accounts.')
-    return {output_dir / 'proveedores.ldif': render_ldif(accounts),
+    return {output_dir / 'proveedores.ldif': render_ldif(accounts, omit_panda_attributes),
             output_dir / 'asignacionesRolesPerfil.csv': render_csv(ASSIGNMENT_FIELDS, profiles, delimiter),
             output_dir / 'asignacionesRolesCuenta.csv': render_csv(ASSIGNMENT_FIELDS, account_roles, delimiter),
             output_dir / 'revisionProveedores.csv': render_csv(REVIEW_FIELDS, review_rows, delimiter)}
@@ -206,6 +209,8 @@ def main(argv=None) -> int:
     parser.add_argument('--output-dir', type=Path, default=Path('.'), help='Provisioning directory (default: current directory)')
     parser.add_argument('--include-unmapped-users', action='store_true',
                         help='Include users without a mapped profile in LDIF only; omit them from both role CSVs')
+    parser.add_argument('--omit-panda-attributes', action='store_true',
+                        help='Omit both CustApplications and DirXML-Associations from every LDIF account')
     for flag, default in (('--delimiter', 'tab'), ('--role-delimiter', 'comma'),
                           ('--idm-delimiter', 'tab'), ('--output-delimiter', 'tab')):
         parser.add_argument(flag, type=parse_delimiter, default=default,
@@ -217,7 +222,8 @@ def main(argv=None) -> int:
         managers = load_manager_lookup(args.idm_users, args.idm_delimiter, args.idm_encoding)
         users = read_csv_rows(args.users_csv, APPLICATION_FIELDS, args.delimiter)
         accounts, review, counts = prepare_accounts(users, roles, managers, args.include_unmapped_users)
-        documents = build_documents(accounts, review, args.output_dir, args.output_delimiter)
+        documents = build_documents(accounts, review, args.output_dir, args.output_delimiter,
+                                    omit_panda_attributes=args.omit_panda_attributes)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         publish_documents(documents, [args.users_csv, args.role_mapping, args.idm_users])
         print(f"{counts['application']} application rows; {counts['external']} external candidates; "
