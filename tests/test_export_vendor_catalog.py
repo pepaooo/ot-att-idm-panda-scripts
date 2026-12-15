@@ -124,6 +124,23 @@ class VendorExportTests(unittest.TestCase):
             self.assertEqual(self.run_cli()[0], 0)
             login.assert_not_called()
 
+    def test_domain_sets_login_and_catalog_hosts_with_explicit_url_override(self):
+        credentials = self.directory / 'credentials.json'
+        credentials.write_text('{"username":"user","password":"PASSWORD"}')
+        for override in ([], ['--url', 'https://catalog.example.test/custom']):
+            with self.subTest(override=override), patch('catalog_auth.build_opener') as login:
+                self.opener.open.return_value = response([vendor()])
+                login.return_value.open.return_value = login_response()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    code = exporter.main(['--credentials-file', str(credentials),
+                                          '--domain', 'real.example.test',
+                                          '--output-dir', str(self.directory), *override])
+                self.assertEqual(code, 0)
+                self.assertEqual(login.return_value.open.call_args.args[0].full_url,
+                                 'https://real.example.test/apiQA/auth-server/login')
+                expected = override[1] if override else 'https://real.example.test/apiQA/v1/catalogs/vendors'
+                self.assertEqual(self.opener.open.call_args.args[0].full_url, expected)
+
     def test_csv_and_xml_trim_names_preserve_other_strings_order_and_duplicates(self):
         name = '  Área & <Core>, "A"\nNext\r\nMore\rEnd  '
         records = [vendor(), vendor('001', name, '  Business, "Quoted"\nMéxico  '),

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from catalog_auth import (AuthenticationError, add_auth_arguments, authenticate,
+from catalog_auth import (AuthenticationError, add_auth_arguments, authenticate, endpoint_for_domain,
                           validate_auth_arguments, validate_https_url)
 
 DEFAULT_URL = 'https://app.acme.com.mx/apiQA/v1/catalogs/vendors'
@@ -151,13 +151,15 @@ def write_reports(vendors: list, output_dir: Path) -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_auth_arguments(parser)
-    parser.add_argument('--url', default=DEFAULT_URL, help='Vendors endpoint URL (HTTPS)')
+    parser.add_argument('--url', help='Full vendors endpoint URL (HTTPS); overrides --domain for vendors')
     parser.add_argument('--output-dir', type=Path, default=Path('.'),
                         help='Report directory (default: current directory)')
     parser.add_argument('--short-name-from-cve', action='store_true',
                         help='Temporary workaround: use cve for every shortName instead of the API value')
     args = parser.parse_args(argv)
     validate_auth_arguments(parser, args)
+    if args.url is None:
+        args.url = endpoint_for_domain(DEFAULT_URL, args.domain)
     if not validate_https_url(args.url):
         parser.error('--url must be an HTTPS URL without credentials, controls, whitespace, or a fragment')
     try:

@@ -1,0 +1,323 @@
+import base64
+import contextlib
+import csv
+import io
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import export_users
+import panda_users_to_proveedores as converter
+
+
+REQUIRED = ['username', 'firstname', 'lastname', 'email', 'isExternal', 'managerUsername',
+            'template.key', 'area.key', 'level.key']
+ROLE_BASE = ('cn=Level10,cn=RoleDefs,cn=RoleConfig,cn=AppConfig,cn=User Application Driver,'
+             'cn=DriverSet1,ou=idm,ou=services,o=system')
+PROFILE_DN = 'cn=PANDA-5-VEN-ULOTH,' + ROLE_BASE
+ACCOUNT_DN = 'cn=PANDA-Account,' + ROLE_BASE
+MANAGER_DN = 'cn=Boss01,ou=users,ou=att,o=data'
+OUTPUTS = ['proveedores.ldif', 'asignacionesRolesPerfil.csv',
+           'asignacionesRolesCuenta.csv', 'revisionProveedores.csv']
+
+
+def account(username='vendor01', **changes):
+    result = {'username': username, 'firstname': 'Jane', 'lastname': 'Angilo Cab',
+              'email': 'vendor@example.test', 'isExternal': 'true', 'managerUsername': 'BOSS01',
+              'template.key': '5', 'area.key': 'VEN', 'level.key': 'ULOTH',
+              'status': 'DISABLED_IN_APPLICATION', 'unused': 'ignored'}
+    result.update(changes)
+    return result
+
+
+def parse_ldif(document):
+    """Independent test reader: unfold, separate records, decode base64 values."""
+    lines = []
+    for line in document.splitlines():
+        if line.startswith(b' '):
+            lines[-1] += line[1:]
+        else:
+            lines.append(line)
+    entries, current = [], {}
+    for line in lines + [b'']:
+        if not line:
+            if 'dn' in current:
+                entries.append(current)
+            current = {}
+            continue
+        if line.startswith(b'#'):
+            continue
+        name, value = line.split(b':', 1)
+        if value.startswith(b':'):
+            decoded = base64.b64decode(value[1:].strip(), validate=True).decode('utf-8')
+        else:
+            decoded = value[1:].decode('utf-8') if value.startswith(b' ') else value.decode('utf-8')
+        current.setdefault(name.decode('ascii'), []).append(decoded)
+    return entries
+
+
+class ProveedoresTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.users = self.directory / 'users.csv'
+        self.roles = self.directory / 'roles.csv'
+        self.idm = self.directory / 'idm.csv'
+        self.output = self.directory / 'out'
+        self.user_rows = [account()]
+        self.role_rows = [{'Name': 'A different name', 'Id': '5-VEN-ULOTH', 'DN': PROFILE_DN}]
+        self.idm_rows = [{'cn': 'boss01', 'dn': MANAGER_DN, 'givenName': 'Not Jane',
+                          'surname': 'Not Angilo', 'loginDisabled': 'TRUE', 'mail': 'idm@example.test'}]
+        self.save()
+
+    def write_csv(self, path, headers, rows, delimiter='\t', encoding='utf-8-sig'):
+        with path.open('w', encoding=encoding, newline='') as handle:
+            writer = csv.DictWriter(handle, fieldnames=headers, delimiter=delimiter)
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def save(self):
+        self.write_csv(self.users, ['unused', 'status'] + list(reversed(REQUIRED)), self.user_rows)
+        self.write_csv(self.roles, ['DN', 'Name', 'Id'], self.role_rows, ',')
+        self.write_csv(self.idm, ['surname', 'dn', 'loginDisabled', 'cn', 'givenName', 'mail'], self.idm_rows)
+
+    def run_cli(self, extra=()):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = converter.main([str(self.users), '--role-mapping', str(self.roles),
+                                   '--idm-users', str(self.idm), '--output-dir', str(self.output), *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def read_output(self, filename, delimiter='\t'):
+        with (self.output / filename).open(encoding='utf-8', newline='') as handle:
+            return list(csv.DictReader(handle, delimiter=delimiter))
+
+    def entries(self):
+        return parse_ldif((self.output / 'proveedores.ldif').read_bytes())
+
+    def assert_aligned(self, usernames):
+        entries = self.entries()
+        self.assertEqual([entry['cn'][0] for entry in entries], usernames)
+        dns = [entry['dn'][0] for entry in entries]
+        for name in ('asignacionesRolesPerfil.csv', 'asignacionesRolesCuenta.csv'):
+            rows = self.read_output(name)
+            self.assertEqual([row['member'] for row in rows], dns)
+            with (self.output / name).open() as handle:
+                self.assertEqual(next(csv.reader(handle, delimiter='\t')), ['cn-role-10', 'member'])
+
+    def test_application_attributes_and_both_roles_exactly_match_accounts(self):
+        code, out, err = self.run_cli()
+        self.assertEqual(code, 0, err)
+        self.assert_aligned(['vendor01'])
+        entry = self.entries()[0]
+        self.assertEqual(entry['dn'], ['cn=vendor01,ou=proveedores,ou=accounts,ou=att,o=data'])
+        self.assertEqual(entry['cn'], ['vendor01'])
+        self.assertEqual(entry['givenName'], ['Jane'])
+        self.assertEqual(entry['sn'], ['Angilo Cab'])
+        self.assertEqual(entry['fullName'], ['Jane Angilo Cab'])
+        self.assertEqual(entry['mail'], ['vendor@example.test'])
+        self.assertEqual(entry['CustApplications'], ['PANDA'])
+        self.assertEqual(entry['loginDisabled'], ['FALSE'])
+        self.assertEqual(entry['manager'], [MANAGER_DN])
+        self.assertNotIn('CustPndVendor', entry)
+        self.assertNotIn('changetype', entry)
+        self.assertEqual(entry['objectClass'], ['CustomUser', 'DirXML-EntitlementRecipient', 'inetOrgPerson',
+                                              'ndsLoginProperties', 'nrfIdentity', 'organizationalPerson', 'Person', 'Top'])
+        self.assertEqual(self.read_output('asignacionesRolesPerfil.csv')[0]['cn-role-10'], PROFILE_DN)
+        self.assertEqual(self.read_output('asignacionesRolesCuenta.csv')[0]['cn-role-10'], ACCOUNT_DN)
+        self.assertEqual(self.read_output('revisionProveedores.csv'), [])
+        self.assertIn('1 accepted', out)
+
+    def test_idm_only_resolves_manager_and_never_filters_accounts(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        before = self.entries()
+        self.idm_rows[0].update(givenName='Something Else', surname='Changed', loginDisabled='FALSE',
+                                mail='changed-idm@example.test')
+        self.idm_rows.append(dict(self.idm_rows[0], cn='vendor01', dn='cn=vendor01,ou=users,ou=att,o=data'))
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assertEqual(self.entries(), before)
+
+    def test_missing_profiles_skip_all_outputs_missing_managers_keep_all(self):
+        self.user_rows = [account(), account('internal', isExternal='false', firstname=''),
+                          account('unmapped', **{'template.key': '999', 'managerUsername': ''}),
+                          account('missing_manager', managerUsername=''),
+                          account('unknown_manager', managerUsername='not-found'),
+                          account('blank_key', **{'template.key': ''})]
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assert_aligned(['vendor01', 'missing_manager', 'unknown_manager'])
+        self.assertTrue(all('manager' not in entry for entry in self.entries()[1:]))
+        review = self.read_output('revisionProveedores.csv')
+        self.assertEqual([row['action'] for row in review], ['skipped', 'manager_omitted', 'manager_omitted', 'skipped'])
+        self.assertEqual([row['sourceRow'] for row in review], ['3', '4', '5', '6'])
+        self.assertEqual(review[0]['profileId'], '999-VEN-ULOTH')
+
+    def test_boolean_variants_and_duplicate_unused_fields(self):
+        self.user_rows = [account(isExternal=' TRUE '), account(isExternal='1', unused='changed'),
+                          account('skip0', isExternal='0'), account('skipfalse', isExternal='FALSE')]
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assert_aligned(['vendor01'])
+        self.assertEqual(self.read_output('revisionProveedores.csv')[0]['action'], 'duplicate_ignored')
+
+    def test_invalid_candidate_data_and_conflicting_duplicates_preserve_finals(self):
+        bad_rows = [[account(isExternal='')], [account(isExternal='yes')], [account(firstname=' ')],
+                    [account(lastname='')], [account(email='')], [account(username='')],
+                    [account(username='bad\nname')], [account(email='bad\x00mail')],
+                    [account(), account(firstname='Changed')], [account(), account('VENDOR01')],
+                    [account(**{'template.key': 'A-B', 'area.key': 'C', 'level.key': 'D'}),
+                     account('second', **{'template.key': 'A', 'area.key': 'B-C', 'level.key': 'D'})]]
+        self.output.mkdir()
+        for filename in OUTPUTS:
+            (self.output / filename).write_text('old')
+        for rows in bad_rows:
+            with self.subTest(rows=rows):
+                self.user_rows = rows
+                self.save()
+                code, out, _ = self.run_cli()
+                self.assertEqual(code, 1)
+                self.assertNotIn('successfully', out)
+                self.assertTrue(all((self.output / filename).read_text() == 'old' for filename in OUTPUTS))
+
+    def test_role_and_manager_conflicts_or_controls_fail(self):
+        for kind in ('role_conflict', 'manager_conflict', 'role_control', 'manager_control', 'blank_id', 'blank_cn'):
+            with self.subTest(kind=kind):
+                self.role_rows = [{'Id': '5-VEN-ULOTH', 'DN': PROFILE_DN, 'Name': 'ignored'}]
+                self.idm_rows = [{'cn': 'boss01', 'dn': MANAGER_DN}]
+                if kind == 'role_conflict':
+                    self.role_rows.append(dict(self.role_rows[0], DN='cn=different'))
+                elif kind == 'manager_conflict':
+                    self.idm_rows.append({'cn': 'BOSS01', 'dn': 'cn=different'})
+                elif kind == 'role_control':
+                    self.role_rows[0]['DN'] = 'cn=bad\nvalue'
+                elif kind == 'manager_control':
+                    self.idm_rows[0]['dn'] = 'cn=bad\0value'
+                elif kind == 'blank_id':
+                    self.role_rows[0]['Id'] = ''
+                else:
+                    self.idm_rows[0]['cn'] = ''
+                self.write_csv(self.roles, ['Name', 'Id', 'DN'], self.role_rows, ',')
+                self.write_csv(self.idm, ['cn', 'dn'], self.idm_rows)
+                self.assertEqual(self.run_cli()[0], 1)
+
+    def test_identical_lookup_duplicates_and_exact_leading_zero_keys(self):
+        self.user_rows = [account(**{'template.key': '005'})]
+        dn = 'cn=role-from-mapping,' + ROLE_BASE
+        self.role_rows = [{'Name': 'not used', 'Id': '005-VEN-ULOTH', 'DN': dn}] * 2
+        self.idm_rows *= 2
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assertEqual(self.read_output('asignacionesRolesPerfil.csv')[0]['cn-role-10'], dn)
+
+    def test_unicode_base64_newlines_folding_and_dn_escaping(self):
+        username = ' #A,+"\\<>;= '
+        self.user_rows = [account(username, firstname='  José\nNext\rEnd ', lastname='Á' * 150)]
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assert_aligned([username])
+        entry = self.entries()[0]
+        self.assertEqual(entry['cn'], [username])
+        self.assertEqual(entry['givenName'], ['  José\nNext\rEnd '])
+        self.assertEqual(entry['sn'], ['Á' * 150])
+        self.assertEqual(entry['dn'], ['cn=\\ #A\\,\\+\\"\\\\\\<\\>\\;\\=\\ ,ou=proveedores,ou=accounts,ou=att,o=data'])
+        raw = (self.output / 'proveedores.ldif').read_bytes()
+        self.assertIn(b'givenName:: ', raw)
+        self.assertTrue(all(len(line) <= 76 for line in raw.splitlines()))
+        self.assertIn(b'\n ', raw)
+        self.assertTrue(raw.startswith(b'version: 1\n\n'))
+
+    def test_zero_accounts_and_all_unmapped(self):
+        for rows in ([], [account(isExternal='false')], [account(**{'template.key': 'missing'})]):
+            with self.subTest(rows=rows):
+                self.user_rows = rows
+                self.save()
+                self.assertEqual(self.run_cli()[0], 0)
+                self.assert_aligned([])
+
+    def test_input_and_output_delimiters_and_explicit_legacy_encoding(self):
+        self.write_csv(self.users, REQUIRED + ['status', 'unused'], self.user_rows, ',')
+        self.write_csv(self.roles, ['Name', 'Id', 'DN'], self.role_rows, ';')
+        self.idm_rows[0]['givenName'] = 'Niño'
+        self.write_csv(self.idm, ['cn', 'dn', 'givenName', 'surname', 'loginDisabled', 'mail'], self.idm_rows,
+                       '|', 'cp1252')
+        arguments = ['--delimiter', 'comma', '--role-delimiter', ';', '--idm-delimiter', '|',
+                     '--output-delimiter', ';']
+        self.assertEqual(self.run_cli(arguments)[0], 1)
+        self.assertEqual(self.run_cli(arguments + ['--idm-encoding', 'cp1252'])[0], 0)
+        for name in ('asignacionesRolesPerfil.csv', 'asignacionesRolesCuenta.csv'):
+            self.assertEqual(self.read_output(name, ';')[0]['member'], self.entries()[0]['dn'][0])
+
+    def test_malformed_inputs_fail_without_outputs(self):
+        for text in ('username\tusername\nA\tB\n', 'username\nA\n',
+                     '\t'.join(REQUIRED) + '\nonly-one\n', '\t'.join(REQUIRED) + '\n"bad'):
+            with self.subTest(text=text):
+                self.users.write_text(text)
+                self.assertEqual(self.run_cli()[0], 1)
+                self.assertFalse(self.output.exists())
+
+    def test_output_aliases_to_inputs_and_each_other(self):
+        self.output.mkdir()
+        (self.output / 'proveedores.ldif').symlink_to(self.users)
+        before = self.users.read_bytes()
+        self.assertEqual(self.run_cli()[0], 1)
+        self.assertEqual(self.users.read_bytes(), before)
+        (self.output / 'proveedores.ldif').unlink()
+        target = self.output / 'asignacionesRolesPerfil.csv'
+        target.write_text('old')
+        os.link(target, self.output / 'asignacionesRolesCuenta.csv')
+        self.assertEqual(self.run_cli()[0], 1)
+        self.assertEqual(target.read_text(), 'old')
+
+    def test_publishing_failures_never_claim_success(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        before = {name: (self.output / name).read_bytes() for name in OUTPUTS}
+        with patch('panda_user_io.tempfile.NamedTemporaryFile', side_effect=OSError('disk full')):
+            self.assertEqual(self.run_cli()[0], 1)
+        self.assertEqual({name: (self.output / name).read_bytes() for name in OUTPUTS}, before)
+        with patch('panda_user_io.os.replace', side_effect=OSError('replace error')):
+            code, out, err = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertNotIn('successfully', out)
+        self.assertIn('Rerun', err)
+
+    def test_review_source_row_counts_logical_multiline_records(self):
+        self.user_rows = [account(firstname='First\nSecond'), account('missing', managerUsername='')]
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assertEqual(self.read_output('revisionProveedores.csv')[0]['sourceRow'], '2')
+
+    def test_exported_csv_is_directly_consumable(self):
+        record = {'username': 'from_api', 'firstname': 'Jane', 'lastname': 'Angilo Cab',
+                  'email': 'vendor@example.test', 'isExternal': True, 'managerUsername': None,
+                  'profile': {'template': {'name': 'Vendor', 'key': '5'},
+                              'area': {'name': 'Vendor', 'key': 'VEN'},
+                              'level': {'name': 'Other', 'key': 'ULOTH'}}}
+        headers, rows = export_users.flatten_users([record])
+        self.users.write_bytes(export_users.render_users_csv(headers, rows, '\t'))
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assert_aligned(['from_api'])
+        self.assertNotIn('manager', self.entries()[0])
+
+    def test_exported_large_unused_field_does_not_prevent_conversion(self):
+        self.user_rows[0]['unused'] = 'a' * 140000
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assert_aligned(['vendor01'])
+
+    def test_quote_delimiter_fails_before_replacing_any_output(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        before = {name: (self.output / name).read_bytes() for name in OUTPUTS}
+        for flag in ('--delimiter', '--role-delimiter', '--idm-delimiter', '--output-delimiter'):
+            with self.subTest(flag=flag):
+                with self.assertRaises(SystemExit) as caught:
+                    self.run_cli([flag, '"'])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual({name: (self.output / name).read_bytes() for name in OUTPUTS}, before)
+
+
+if __name__ == '__main__':
+    unittest.main()

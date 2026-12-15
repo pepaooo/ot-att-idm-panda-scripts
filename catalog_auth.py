@@ -88,12 +88,26 @@ def add_auth_arguments(parser) -> None:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--credentials-file', type=Path, help='JSON file containing username and password')
     group.add_argument('--token', help='Existing raw bearer token (without the Bearer prefix); skips login')
-    parser.add_argument('--auth-url', default=DEFAULT_AUTH_URL, help='Login endpoint URL (HTTPS)')
+    parser.add_argument('--domain', help='Server hostname, optionally with :port; applies to login and catalog URLs')
+    parser.add_argument('--auth-url', help='Full login endpoint URL (HTTPS); overrides --domain for login')
+
+
+def endpoint_for_domain(default_url: str, domain: str) -> str:
+    """Replace the placeholder host while preserving the default endpoint path."""
+    if domain is None:
+        return default_url
+    return urlsplit(default_url)._replace(netloc=domain).geturl()
 
 
 def validate_auth_arguments(parser, args) -> None:
     if args.token is not None and (not args.token or any(not 0x21 <= ord(char) <= 0x7E
                                                         for char in args.token)):
         parser.error('--token must be a nonempty raw ASCII token without whitespace or controls')
+    if args.domain is not None:
+        candidate = 'https://' + args.domain
+        if not validate_https_url(candidate) or urlsplit(candidate).netloc != args.domain:
+            parser.error('--domain must be a hostname with an optional port, without a scheme, path, or credentials')
+    if args.auth_url is None:
+        args.auth_url = endpoint_for_domain(DEFAULT_AUTH_URL, args.domain)
     if not validate_https_url(args.auth_url):
         parser.error('--auth-url must be an HTTPS URL without credentials, controls, whitespace, or a fragment')

@@ -114,6 +114,30 @@ class AuthenticationTests(unittest.TestCase):
             auth.validate_auth_arguments(parser, args)
         self.opener.open.assert_not_called()
 
+    def test_domain_applies_to_login_unless_explicitly_overridden(self):
+        parser = argparse.ArgumentParser()
+        auth.add_auth_arguments(parser)
+        args = parser.parse_args(['--token', 'SECRET', '--domain', 'real.example.test:8443'])
+        auth.validate_auth_arguments(parser, args)
+        self.assertEqual(args.auth_url, 'https://real.example.test:8443/apiQA/auth-server/login')
+        args = parser.parse_args(['--token', 'SECRET', '--domain', 'real.example.test',
+                                  '--auth-url', 'https://login.example.test/custom'])
+        auth.validate_auth_arguments(parser, args)
+        self.assertEqual(args.auth_url, 'https://login.example.test/custom')
+
+    def test_invalid_domains_fail_before_requests(self):
+        parser = argparse.ArgumentParser()
+        auth.add_auth_arguments(parser)
+        for domain in ('', 'https://example.test', 'example.test/path', 'user:pass@example.test',
+                       'example.test?x=1', 'example.test#x', 'example.test:0',
+                       'example.test:bad', 'example.test\n', 'example.test/'):
+            with self.subTest(domain=domain), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    args = parser.parse_args(['--token', 'SECRET', '--domain', domain])
+                    auth.validate_auth_arguments(parser, args)
+                self.assertEqual(caught.exception.code, 2)
+        self.opener.open.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

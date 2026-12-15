@@ -2,6 +2,8 @@
 
 Requires Python 3. No packages need to be installed.
 
+For application accounts, see [Users export and Proveedores provisioning](#users-export-and-proveedores-provisioning).
+
 Copy `credentials.example.json` to a location outside the checkout, such as
 `/etc/bulk_panda/credentials.json`, and replace its placeholders:
 
@@ -18,14 +20,22 @@ Keep this file readable only by the account running the exporters:
 chmod 600 /etc/bulk_panda/credentials.json
 ```
 
-Run with the credentials file:
+Run with your real server hostname and the credentials file:
 
 ```bash
-python3 export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json --output-dir reports
+python3 export_profile_catalogs.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json --output-dir reports
 ```
 
+Replace `YOUR_REAL_DOMAIN` with the real hostname, without `https://` or a path
+(for example, `server.example.org` or `server.example.org:8443`). `--domain` uses
+HTTPS and sets the host for both login and catalog requests, preserving the
+`/apiQA` paths. The built-in `app.acme.com.mx` host is a fictitious placeholder;
+pass `--domain` for actual server runs. Omitting it retains the old defaults.
+Explicit `--auth-url` and `--url` take precedence over `--domain` for their
+respective endpoints; use these when the service paths also differ.
+
 Each invocation logs in once by POSTing the username/password as JSON to
-`https://app.acme.com.mx/apiQA/auth-server/login`. It reads the bearer token from
+`https://YOUR_REAL_DOMAIN/apiQA/auth-server/login`. It reads the bearer token from
 the response's `Authorization` header and keeps it in memory for the catalog
 requests. It does not save or print credentials or tokens. Use `--auth-url` to
 override the login endpoint independently of the catalog `--url`. Both endpoints
@@ -35,7 +45,7 @@ Login failures stop the export before report files are opened.
 Alternatively, supply an existing token to skip login:
 
 ```bash
-python3 export_profile_catalogs.py --token 'YOUR_VALID_TOKEN' --output-dir reports
+python3 export_profile_catalogs.py --domain YOUR_REAL_DOMAIN --token 'YOUR_VALID_TOKEN' --output-dir reports
 ```
 
 Supply the token itself, without `Bearer `. The script adds the Authorization
@@ -46,17 +56,17 @@ you can avoid putting the literal token in shell history:
 ```bash
 read -rsp 'Bearer token: ' profile_token
 echo
-python3 export_profile_catalogs.py --token "$profile_token" --output-dir reports
+python3 export_profile_catalogs.py --domain YOUR_REAL_DOMAIN --token "$profile_token" --output-dir reports
 unset profile_token
 ```
 
-The default endpoint is
-`https://app.acme.com.mx/apiQA/v1/catalogs/profiles`. To override it or the requested
-page size:
+With `--domain`, the profiles endpoint is
+`https://YOUR_REAL_DOMAIN/apiQA/v1/catalogs/profiles`. To override the full URL or
+the requested page size:
 
 ```bash
-python3 export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json \
-  --url 'https://app.acme.com.mx/apiQA/v1/catalogs/profiles' \
+python3 export_profile_catalogs.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json \
+  --url 'https://YOUR_REAL_DOMAIN/apiQA/v1/catalogs/profiles' \
   --page-size 100 --output-dir reports
 ```
 
@@ -71,15 +81,15 @@ Manual runs and cron use the same options. For example, with the project install
 in `/opt/bulk_panda` and a writable report directory:
 
 ```bash
-/usr/bin/python3 /opt/bulk_panda/export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports
-/usr/bin/python3 /opt/bulk_panda/export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports
+/usr/bin/python3 /opt/bulk_panda/export_profile_catalogs.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports
+/usr/bin/python3 /opt/bulk_panda/export_vendor_catalog.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports
 ```
 
 Example crontab entries (daily at 02:00 and 02:15 in the server's timezone):
 
 ```cron
-0 2 * * * /usr/bin/python3 /opt/bulk_panda/export_profile_catalogs.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports >> /var/log/bulk_panda/profiles.log 2>&1
-15 2 * * * /usr/bin/python3 /opt/bulk_panda/export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports >> /var/log/bulk_panda/vendors.log 2>&1
+0 2 * * * /usr/bin/python3 /opt/bulk_panda/export_profile_catalogs.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports >> /var/log/bulk_panda/profiles.log 2>&1
+15 2 * * * /usr/bin/python3 /opt/bulk_panda/export_vendor_catalog.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json --output-dir /var/lib/bulk_panda/reports >> /var/log/bulk_panda/vendors.log 2>&1
 ```
 
 Adjust these absolute paths for your server and create the log directory with
@@ -315,16 +325,17 @@ checks this converter.
 XML from the same response. Python 3.9+ is required; no extra packages are needed.
 
 ```bash
-python3 export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json \
+python3 export_vendor_catalog.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json \
   --short-name-from-cve --output-dir reports
 ```
 
-The default URL is `https://app.acme.com.mx/apiQA/v1/catalogs/vendors`. To specify
-an endpoint explicitly:
+With `--domain`, the vendors URL is
+`https://YOUR_REAL_DOMAIN/apiQA/v1/catalogs/vendors`. To specify a full endpoint
+explicitly:
 
 ```bash
-python3 export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json \
-  --url 'https://app.acme.com.mx/apiQA/v1/catalogs/vendors' \
+python3 export_vendor_catalog.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json \
+  --url 'https://YOUR_REAL_DOMAIN/apiQA/v1/catalogs/vendors' \
   --short-name-from-cve --output-dir reports
 ```
 
@@ -335,7 +346,7 @@ not supply `shortName`. It fills every output `shortName` with that vendor's exa
 Once the API supplies real short names, **remove the flag**:
 
 ```bash
-python3 export_vendor_catalog.py --credentials-file /etc/bulk_panda/credentials.json --output-dir reports
+python3 export_vendor_catalog.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json --output-dir reports
 ```
 
 Without the flag, every record must contain a real nonblank string `shortName`;
@@ -386,3 +397,165 @@ partial outputs because the two writes are not a single transaction.
 Exit codes are 0 for success, 1 for request/validation/write errors, and 2 for
 invalid arguments. The full unittest command above also checks vendor export
 using simulated API responses; no live token is required for tests.
+
+## Users export and Proveedores provisioning
+
+These two scripts require Python 3.9+ and the standard library only. Deploy
+`catalog_auth.py` and `panda_user_io.py` alongside them. The exporter calls the
+application API; the converter reads local files and never connects to IdM.
+
+First export **all application users**, including internal users:
+
+```bash
+python3 export_users.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --page-size 100 --output reports/users.csv
+```
+
+Replace `YOUR_REAL_DOMAIN` with a hostname, optionally including `:port`, without
+a scheme or path. Authentication is the same as the catalog exporters above:
+one login per invocation, response-header bearer token, HTTPS, no redirects,
+30-second timeout, and no credential/token logging. `--token` is an alternative
+to `--credentials-file`; `--auth-url` and `--url` override the full login and
+users endpoint URLs independently of `--domain`. The users endpoint path defaults
+to `/apiQA/v1/users`; the built-in `app.acme.com.mx` host is a placeholder.
+
+The exporter always starts at page zero. `--page-size` defaults to 100 and accepts
+1–100. Existing page/size query parameters are replaced; other query parameters
+are preserved. Duplicate JSON keys and nonfinite JSON constants are rejected.
+The script collects and validates all pages in memory, discovers
+all user fields, then stages and replaces the output. Request, pagination, or
+serialization failures leave the previous CSV intact. It does not retry or resume.
+The default output is `users.csv`; missing parent directories are created.
+
+The CSV is UTF-8 with a header row and tabs by default. Set `--delimiter comma`
+or `--delimiter ';'` to change it. Standard CSV quoting preserves delimiters,
+quotes, and embedded line breaks. Headers begin with:
+
+```text
+id, username, firstname, lastname, email, status, isExternal, managerUsername,
+expirationDate, lastAccess, createdOn, template.name, template.key, area.name,
+area.key, level.name, level.key
+```
+
+The list above shows header names, not the file's actual delimiter. Profile
+fields use those six flattened names without the `profile.` prefix. Other nested
+objects use dotted paths; extra fields discovered on any page follow the known
+columns in sorted order. Arrays and empty objects become compact JSON cells.
+Ambiguous or blank flattened names fail the export. Booleans become `true`/`false`,
+numbers use JSON notation, and null/missing values become empty cells. Empty
+strings, nulls, and missing values cannot be distinguished in this CSV. Envelope
+pagination metadata is not exported as account data. User order and duplicates
+are preserved; no filtering happens in this step.
+
+Next prepare the profile role mapping using the existing profiles converter
+(or provide an equivalent UTF-8 CSV with `Id` and `DN` headers):
+
+```bash
+python3 panda_profiles_to_resource_csv.py reports/profiles.json \
+  --generaMapeoRol10 reports/panda_role10_mapping.csv
+```
+
+Generate the provisioning files:
+
+```bash
+python3 panda_users_to_proveedores.py reports/users.csv \
+  --role-mapping reports/panda_role10_mapping.csv \
+  --idm-users idm_allusers_12Dic26.csv \
+  --output-dir reports/proveedores
+```
+
+The input may come from another application export: the converter uses **header
+names**, and allows reordered or extra columns. Required application headers are
+`username`, `firstname`, `lastname`, `email`, `isExternal`, `managerUsername`,
+`template.key`, `area.key`, and `level.key`. Profile display names, application
+status, dates, and other columns are unused by this converter. External candidates
+need nonblank username, first name, last name, and email. Unrecognized/blank
+`isExternal`, malformed required account data, or conflicting usernames stop the
+run before replacing outputs. Duplicate identical account data is collapsed and
+reported, ignoring differences in unused columns. Usernames are compared without
+case sensitivity to detect conflicts, but their original spelling is preserved.
+
+Input controls:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--delimiter` | `tab` | Application users CSV delimiter |
+| `--role-delimiter` | `comma` | Profile role mapping delimiter |
+| `--idm-delimiter` | `tab` | IdM identities delimiter |
+| `--output-delimiter` | `tab` | Both assignment CSVs and review CSV delimiter |
+| `--idm-encoding` | `utf-8-sig` | Explicit IdM input encoding |
+
+Delimiter options accept `tab`, `comma`, or one character other than newline,
+NUL, or double quote (reserved for CSV quoting). Large CSV cells are supported,
+including unused extra fields. All inputs
+default to UTF-8 and accept a UTF-8 BOM. If the IdM export is a known legacy
+encoding, use an explicit option such as `--idm-encoding cp1252`; there is no
+automatic fallback or replacement of undecodable characters. File names and
+extensions do not determine delimiters or encodings.
+
+`--role-mapping` requires `Id` and `DN`; the existing `Name` column is ignored.
+Join the exact key triple as `template.key-area.key-level.key`, preserving leading
+zeroes, then use the mapped DN. No profile DN is fabricated. `--idm-users`
+requires `cn` and `dn` and is used **only for manager lookup**. Match application
+`managerUsername` to `cn` without case sensitivity and use the matched actual
+`dn`. IdM names, surname, status, and every other attribute are ignored. This file
+does not filter out application usernames that already exist in IdM. Ambiguous
+mapping/manager duplicates, duplicate headers, malformed rows, decoding errors,
+or profile-key concatenation collisions stop the run.
+
+The converter selects `isExternal=true` or `1` (case-insensitive, ignoring
+surrounding whitespace); `false` or `0` is ignored. A blank profile key or absent
+profile mapping **skips the account from the LDIF and both assignment files**.
+A missing or unmatched manager **keeps the account**, omits `manager`, and adds
+a review row. All three provisioning outputs use one accepted-account list in
+the same order:
+
+| File | Content |
+| --- | --- |
+| `proveedores.ldif` | One account entry per accepted Proveedores user |
+| `asignacionesRolesPerfil.csv` | One mapped profile-role assignment per accepted account |
+| `asignacionesRolesCuenta.csv` | One `PANDA-Account` role assignment per accepted account |
+| `revisionProveedores.csv` | Skips, omitted managers, and ignored duplicate records |
+
+Both assignment files have the exact headers `cn-role-10` and `member`. Their
+member columns match the LDIF account DNs, including count and order. Account
+DNs use `cn=<username>,ou=proveedores,ou=accounts,ou=att,o=data`. Account-role DNs
+use `cn=PANDA-Account,cn=Level10,cn=RoleDefs,cn=RoleConfig,cn=AppConfig,cn=User Application Driver,cn=DriverSet1,ou=idm,ou=services,o=system`.
+
+The LDIF uses application values for `cn`, `givenName`, `sn` (lastname), `mail`,
+and `fullName` (firstname + a space + lastname). Fixed values include
+`CustApplications: PANDA`, `loginDisabled: FALSE` regardless of application status,
+and the eight specified object classes. `CustPndVendor` and passwords are omitted.
+The file has `version: 1`, blank-separated entry records, and no `changetype`
+directives. DN escaping preserves special characters in usernames. LDIF base64
+encoding (`attribute:: ...`) preserves Unicode, line breaks, and other values
+requiring encoding; long lines use space-prefixed continuations. Decode/unfold
+these values when reviewing rather than interpreting the encoded text literally.
+
+The review CSV headers are `sourceRow`, `username`, `profileId`, `managerUsername`,
+`action`, `reason`. Source rows count logical data records starting at 1, even
+when fields span several lines. Actions are `skipped`, `manager_omitted`, and
+`duplicate_ignored`. A skipped profile does not also produce a missing-manager
+notice. No accepted accounts produces assignment headers, an LDIF version header
+without entries, and any relevant review rows; no review issues produces a
+header-only review file.
+
+Review these files, then **create the accounts in IdM before importing either
+role-assignment file**. The scripts generate files only; success does not mean
+IdM accepted the objects or assigned roles. Rerunning the converter overwrites
+all four reports after validation and staging. Output/input and output/output
+aliases are rejected, including symlinks and hardlinks. Final replacements are
+not a multi-file transaction: if replacement fails, reports may contain mixed
+versions; rerun successfully before importing any of them.
+
+Both scripts return 0 on completion (including reported skips), 1 on input or
+operational failure, and 2 on invalid command-line arguments. The exporter prints
+page progress to stderr; both print final counts and paths to stdout. Keep real
+users, identity exports, credentials, and generated provisioning files outside
+version control. Tests use synthetic data and never call the live API or IdM:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+```

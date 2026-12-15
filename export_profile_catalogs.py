@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from catalog_auth import (AuthenticationError, add_auth_arguments, authenticate,
+from catalog_auth import (AuthenticationError, add_auth_arguments, authenticate, endpoint_for_domain,
                           validate_auth_arguments, validate_https_url)
 
 DEFAULT_URL = 'https://app.acme.com.mx/apiQA/v1/catalogs/profiles'
@@ -144,13 +144,15 @@ def positive_integer(value):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_auth_arguments(parser)
-    parser.add_argument('--url', default=DEFAULT_URL, help='Profiles endpoint URL (HTTPS)')
+    parser.add_argument('--url', help='Full profiles endpoint URL (HTTPS); overrides --domain for profiles')
     parser.add_argument('--page-size', type=positive_integer, default=100,
                         help='Requested profiles per page (default: 100)')
     parser.add_argument('--output-dir', type=Path, default=Path('.'),
                         help='Report directory (default: current directory)')
     args = parser.parse_args(argv)
     validate_auth_arguments(parser, args)
+    if args.url is None:
+        args.url = endpoint_for_domain(DEFAULT_URL, args.domain)
     if not validate_https_url(args.url):
         parser.error('--url must be an HTTPS URL without credentials, controls, whitespace, or a fragment')
     try:
