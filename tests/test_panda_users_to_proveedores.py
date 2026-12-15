@@ -13,7 +13,7 @@ import panda_users_to_proveedores as converter
 
 
 REQUIRED = ['username', 'firstname', 'lastname', 'email', 'isExternal', 'managerUsername',
-            'template.key', 'area.key', 'level.key']
+            'template.key', 'area.key', 'level.key', 'status']
 ROLE_BASE = ('cn=Level10,cn=RoleDefs,cn=RoleConfig,cn=AppConfig,cn=User Application Driver,'
              'cn=DriverSet1,ou=idm,ou=services,o=system')
 PROFILE_DN = 'cn=PANDA-5-VEN-ULOTH,' + ROLE_BASE
@@ -27,7 +27,7 @@ def account(username='vendor01', **changes):
     result = {'username': username, 'firstname': 'Jane', 'lastname': 'Angilo Cab',
               'email': 'vendor@example.test', 'isExternal': 'true', 'managerUsername': 'BOSS01',
               'template.key': '5', 'area.key': 'VEN', 'level.key': 'ULOTH',
-              'status': 'DISABLED_IN_APPLICATION', 'unused': 'ignored'}
+              'status': 'E', 'unused': 'ignored'}
     result.update(changes)
     return result
 
@@ -80,7 +80,7 @@ class ProveedoresTests(unittest.TestCase):
             writer.writerows(rows)
 
     def save(self):
-        self.write_csv(self.users, ['unused', 'status'] + list(reversed(REQUIRED)), self.user_rows)
+        self.write_csv(self.users, ['unused'] + list(reversed(REQUIRED)), self.user_rows)
         self.write_csv(self.roles, ['DN', 'Name', 'Id'], self.role_rows, ',')
         self.write_csv(self.idm, ['surname', 'dn', 'loginDisabled', 'cn', 'givenName', 'mail'], self.idm_rows)
 
@@ -121,6 +121,8 @@ class ProveedoresTests(unittest.TestCase):
         self.assertEqual(entry['mail'], ['vendor@example.test'])
         self.assertEqual(entry['CustApplications'], ['PANDA'])
         self.assertEqual(entry['loginDisabled'], ['FALSE'])
+        self.assertEqual(entry.get('DirXML-Associations'), [
+            'cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#vendor01'])
         self.assertEqual(entry['manager'], [MANAGER_DN])
         self.assertNotIn('CustPndVendor', entry)
         self.assertNotIn('changetype', entry)
@@ -223,6 +225,8 @@ class ProveedoresTests(unittest.TestCase):
         self.assertEqual(entry['cn'], [username])
         self.assertEqual(entry['givenName'], ['  José\nNext\rEnd '])
         self.assertEqual(entry['sn'], ['Á' * 150])
+        self.assertEqual(entry.get('DirXML-Associations'), [
+            'cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#' + username])
         self.assertEqual(entry['dn'], ['cn=\\ #A\\,\\+\\"\\\\\\<\\>\\;\\=\\ ,ou=proveedores,ou=accounts,ou=att,o=data'])
         raw = (self.output / 'proveedores.ldif').read_bytes()
         self.assertIn(b'givenName:: ', raw)
@@ -239,7 +243,7 @@ class ProveedoresTests(unittest.TestCase):
                 self.assert_aligned([])
 
     def test_input_and_output_delimiters_and_explicit_legacy_encoding(self):
-        self.write_csv(self.users, REQUIRED + ['status', 'unused'], self.user_rows, ',')
+        self.write_csv(self.users, REQUIRED + ['unused'], self.user_rows, ',')
         self.write_csv(self.roles, ['Name', 'Id', 'DN'], self.role_rows, ';')
         self.idm_rows[0]['givenName'] = 'Niño'
         self.write_csv(self.idm, ['cn', 'dn', 'givenName', 'surname', 'loginDisabled', 'mail'], self.idm_rows,
@@ -292,7 +296,7 @@ class ProveedoresTests(unittest.TestCase):
 
     def test_exported_csv_is_directly_consumable(self):
         record = {'username': 'from_api', 'firstname': 'Jane', 'lastname': 'Angilo Cab',
-                  'email': 'vendor@example.test', 'isExternal': True, 'managerUsername': None,
+                  'email': 'vendor@example.test', 'isExternal': True, 'managerUsername': None, 'status': 'E',
                   'profile': {'template': {'name': 'Vendor', 'key': '5'},
                               'area': {'name': 'Vendor', 'key': 'VEN'},
                               'level': {'name': 'Other', 'key': 'ULOTH'}}}
@@ -317,6 +321,121 @@ class ProveedoresTests(unittest.TestCase):
                     self.run_cli([flag, '"'])
                 self.assertEqual(caught.exception.code, 2)
                 self.assertEqual({name: (self.output / name).read_bytes() for name in OUTPUTS}, before)
+
+    def test_include_unmapped_users_ldif_superset_and_equal_assignment_subsets(self):
+        self.user_rows = [account('unmapped', status='D', **{'template.key': '999'}),
+                          account('mapped'), account('blank_profile', **{'template.key': ''}),
+                          account('second_mapped', status='D'),
+                          account('invalid_status', status='unexpected', managerUsername='missing')]
+        self.save()
+        code, out, err = self.run_cli(['--include-unmapped-users'])
+        self.assertEqual(code, 0, err)
+        entries = self.entries()
+        self.assertEqual([entry['cn'][0] for entry in entries],
+                         ['unmapped', 'mapped', 'blank_profile', 'second_mapped'])
+        self.assertEqual([entry['loginDisabled'][0] for entry in entries], ['TRUE', 'FALSE', 'FALSE', 'TRUE'])
+        expected_members = ['cn=mapped,ou=proveedores,ou=accounts,ou=att,o=data',
+                            'cn=second_mapped,ou=proveedores,ou=accounts,ou=att,o=data']
+        for filename in ('asignacionesRolesPerfil.csv', 'asignacionesRolesCuenta.csv'):
+            self.assertEqual([row['member'] for row in self.read_output(filename)], expected_members)
+        self.assertEqual([entry['manager'] for entry in entries], [[MANAGER_DN]] * 4)
+        self.assertEqual([row['action'] for row in self.read_output('revisionProveedores.csv')],
+                         ['ldif_only', 'ldif_only', 'skipped'])
+        self.assertIn('4 accepted LDIF accounts', out)
+        self.assertIn('2 assigned accounts', out)
+        self.assertIn('2 LDIF-only accounts', out)
+        self.assertIn('1 invalid-status skips', out)
+
+    def test_all_unmapped_users_option_emits_no_account_or_profile_roles(self):
+        self.user_rows = [account('no_role', **{'template.key': 'missing'}),
+                          account('blank_role', managerUsername='', **{'area.key': ''})]
+        self.save()
+        self.assertEqual(self.run_cli(['--include-unmapped-users'])[0], 0)
+        self.assertEqual([entry['cn'][0] for entry in self.entries()], ['no_role', 'blank_role'])
+        self.assertEqual(self.read_output('asignacionesRolesPerfil.csv'), [])
+        self.assertEqual(self.read_output('asignacionesRolesCuenta.csv'), [])
+        self.assertIn('manager', self.entries()[0])
+        self.assertNotIn('manager', self.entries()[1])
+        review = self.read_output('revisionProveedores.csv')
+        self.assertEqual([row['action'] for row in review], ['ldif_only', 'ldif_only', 'manager_omitted'])
+        self.assertEqual([row['sourceRow'] for row in review], ['1', '2', '2'])
+
+    def test_status_normalization_and_invalid_values_skip_only_affected_accounts(self):
+        for flags in ([], ['--include-unmapped-users']):
+            with self.subTest(flags=flags):
+                self.user_rows = [account('enabled', status=' e '), account('disabled', status=' d '),
+                                  account('blank', status=''), account('unknown', status='X'),
+                                  account('invalid_unmapped', status='invalid', managerUsername='',
+                                          **{'template.key': ''}),
+                                  account('internal', status='', isExternal='false')]
+                self.save()
+                code, _, err = self.run_cli(flags)
+                self.assertEqual(code, 0, err)
+                self.assert_aligned(['enabled', 'disabled'])
+                self.assertEqual([entry['loginDisabled'][0] for entry in self.entries()], ['FALSE', 'TRUE'])
+                review = self.read_output('revisionProveedores.csv')
+                self.assertEqual([row['username'] for row in review], ['blank', 'unknown', 'invalid_unmapped'])
+                self.assertTrue(all(row['action'] == 'skipped' and 'status' in row['reason'].lower() for row in review))
+
+    def test_missing_status_header_preserves_all_existing_outputs(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        before = {name: (self.output / name).read_bytes() for name in OUTPUTS}
+        headers = [name for name in REQUIRED if name != 'status']
+        rows = [{name: self.user_rows[0][name] for name in headers}]
+        self.write_csv(self.users, headers, rows)
+        code, _, _ = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertEqual({name: (self.output / name).read_bytes() for name in OUTPUTS}, before)
+
+    def test_invalid_status_does_not_bypass_required_account_validation(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        before = {name: (self.output / name).read_bytes() for name in OUTPUTS}
+        for flags in ([], ['--include-unmapped-users']):
+            for changes in ({'username': ''}, {'firstname': ' '}, {'lastname': ''}, {'email': ''},
+                            {'username': 'bad\rname'}, {'email': 'bad\x00mail'}):
+                with self.subTest(flags=flags, changes=changes):
+                    self.user_rows = [account('valid'), account(status='invalid', **changes)]
+                    self.save()
+                    code, _, _ = self.run_cli(flags)
+                    self.assertEqual(code, 1)
+                    self.assertEqual({name: (self.output / name).read_bytes() for name in OUTPUTS}, before)
+
+    def test_equivalent_status_duplicates_collapse_but_conflicting_statuses_fail(self):
+        self.user_rows = [account(status=' E '), account(status='e')]
+        self.save()
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assert_aligned(['vendor01'])
+        self.assertEqual(self.read_output('revisionProveedores.csv')[0]['action'], 'duplicate_ignored')
+        before = {name: (self.output / name).read_bytes() for name in OUTPUTS}
+        self.user_rows = [account(status='E'), account(status='D')]
+        self.save()
+        self.assertEqual(self.run_cli()[0], 1)
+        self.assertEqual({name: (self.output / name).read_bytes() for name in OUTPUTS}, before)
+
+    def test_association_uses_original_unicode_username_for_ldif_only_accounts(self):
+        username = 'á' * 80 + ',+user'
+        self.user_rows = [account(username, status='D', **{'template.key': 'missing'})]
+        self.save()
+        self.assertEqual(self.run_cli(['--include-unmapped-users'])[0], 0)
+        entry = self.entries()[0]
+        self.assertEqual(entry.get('DirXML-Associations'), [
+            'cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#' + username])
+        self.assertIn('\\,\\+', entry['dn'][0])
+        raw = (self.output / 'proveedores.ldif').read_bytes()
+        self.assertIn(b'DirXML-Associations:: ', raw)
+        self.assertTrue(all(len(line) <= 76 for line in raw.splitlines()))
+        self.assertEqual(self.read_output('asignacionesRolesCuenta.csv'), [])
+
+    def test_prepared_counts_separate_ldif_assignments_and_exclusions(self):
+        rows = [account(), account('unmapped', **{'template.key': 'missing'}),
+                account('invalid', status=''), account('missing_manager', managerUsername='')]
+        accounts, _, counts = converter.prepare_accounts(rows, {'5-VEN-ULOTH': PROFILE_DN},
+                                                        {'boss01': MANAGER_DN}, True)
+        self.assertEqual(len(accounts), 3)
+        self.assertEqual({key: counts.get(key) for key in ('accepted', 'assigned', 'ldif_only',
+                                                          'skipped', 'invalid_status', 'omitted_managers')},
+                         {'accepted': 3, 'assigned': 2, 'ldif_only': 1, 'skipped': 0,
+                          'invalid_status': 1, 'omitted_managers': 1})
 
 
 if __name__ == '__main__':

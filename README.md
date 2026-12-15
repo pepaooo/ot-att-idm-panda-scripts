@@ -466,16 +466,37 @@ python3 panda_users_to_proveedores.py reports/users.csv \
   --output-dir reports/proveedores
 ```
 
+To include external accounts without a mapped profile in the LDIF, add
+`--include-unmapped-users`:
+
+```bash
+python3 panda_users_to_proveedores.py reports/users.csv \
+  --role-mapping reports/panda_role10_mapping.csv \
+  --idm-users idm_allusers_12Dic26.csv \
+  --output-dir reports/proveedores --include-unmapped-users
+```
+
+These unmapped accounts are excluded from **both** role-assignment files and
+recorded in the review CSV. Without the flag, they are excluded from the LDIF
+as well.
+
 The input may come from another application export: the converter uses **header
 names**, and allows reordered or extra columns. Required application headers are
 `username`, `firstname`, `lastname`, `email`, `isExternal`, `managerUsername`,
-`template.key`, `area.key`, and `level.key`. Profile display names, application
-status, dates, and other columns are unused by this converter. External candidates
+`template.key`, `area.key`, `level.key`, and `status`. Profile display names,
+dates, and other columns are unused by this converter. External candidates
 need nonblank username, first name, last name, and email. Unrecognized/blank
 `isExternal`, malformed required account data, or conflicting usernames stop the
 run before replacing outputs. Duplicate identical account data is collapsed and
 reported, ignoring differences in unused columns. Usernames are compared without
 case sensitivity to detect conflicts, but their original spelling is preserved.
+Application status is normalized by stripping surrounding whitespace and
+converting to uppercase: `E` enables login (`loginDisabled: FALSE`), while `D`
+disables it (`loginDisabled: TRUE`). Blank or other status values skip only the
+affected external account from the LDIF and both assignment files and produce a
+review row; other accounts continue. A missing `status` header stops conversion
+before replacing outputs. Equivalent normalized statuses can be deduplicated;
+conflicting E/D values for the same username stop conversion.
 
 Input controls:
 
@@ -486,6 +507,7 @@ Input controls:
 | `--idm-delimiter` | `tab` | IdM identities delimiter |
 | `--output-delimiter` | `tab` | Both assignment CSVs and review CSV delimiter |
 | `--idm-encoding` | `utf-8-sig` | Explicit IdM input encoding |
+| `--include-unmapped-users` | off | Include unmapped users in LDIF only |
 
 Delimiter options accept `tab`, `comma`, or one character other than newline,
 NUL, or double quote (reserved for CSV quoting). Large CSV cells are supported,
@@ -507,27 +529,40 @@ or profile-key concatenation collisions stop the run.
 
 The converter selects `isExternal=true` or `1` (case-insensitive, ignoring
 surrounding whitespace); `false` or `0` is ignored. A blank profile key or absent
-profile mapping **skips the account from the LDIF and both assignment files**.
+profile mapping **skips the account from the LDIF and both assignment files by
+default**. With `--include-unmapped-users`, otherwise-valid accounts with blank
+or unmapped keys enter the LDIF only, without either role assignment. No profile
+DN is invented, and these accounts do not receive `PANDA-Account` alone.
 A missing or unmatched manager **keeps the account**, omits `manager`, and adds
-a review row. All three provisioning outputs use one accepted-account list in
-the same order:
+a review row, including for LDIF-only accounts. All outputs retain application
+input order after exclusions and deduplication:
 
 | File | Content |
 | --- | --- |
 | `proveedores.ldif` | One account entry per accepted Proveedores user |
-| `asignacionesRolesPerfil.csv` | One mapped profile-role assignment per accepted account |
-| `asignacionesRolesCuenta.csv` | One `PANDA-Account` role assignment per accepted account |
+| `asignacionesRolesPerfil.csv` | One profile-role assignment per included account with a mapped profile |
+| `asignacionesRolesCuenta.csv` | One `PANDA-Account` role assignment for the same mapped accounts |
 | `revisionProveedores.csv` | Skips, omitted managers, and ignored duplicate records |
 
 Both assignment files have the exact headers `cn-role-10` and `member`. Their
-member columns match the LDIF account DNs, including count and order. Account
+member columns match each other in count and order and form an ordered subset
+of the LDIF account DNs. Without `--include-unmapped-users`, they match all LDIF
+accounts. Account
 DNs use `cn=<username>,ou=proveedores,ou=accounts,ou=att,o=data`. Account-role DNs
 use `cn=PANDA-Account,cn=Level10,cn=RoleDefs,cn=RoleConfig,cn=AppConfig,cn=User Application Driver,cn=DriverSet1,ou=idm,ou=services,o=system`.
 
 The LDIF uses application values for `cn`, `givenName`, `sn` (lastname), `mail`,
-and `fullName` (firstname + a space + lastname). Fixed values include
-`CustApplications: PANDA`, `loginDisabled: FALSE` regardless of application status,
-and the eight specified object classes. `CustPndVendor` and passwords are omitted.
+and `fullName` (firstname + a space + lastname). `loginDisabled` comes from the
+application status as described above; IdM status is ignored. Fixed values
+include `CustApplications: PANDA` and the eight specified object classes.
+Every LDIF account, including an LDIF-only account, has exactly one association:
+
+```text
+DirXML-Associations: cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#<username>
+```
+
+The association uses the original application username, independently of the
+escaping used in its account DN. `CustPndVendor` and passwords are omitted.
 The file has `version: 1`, blank-separated entry records, and no `changetype`
 directives. DN escaping preserves special characters in usernames. LDIF base64
 encoding (`attribute:: ...`) preserves Unicode, line breaks, and other values
@@ -536,11 +571,18 @@ these values when reviewing rather than interpreting the encoded text literally.
 
 The review CSV headers are `sourceRow`, `username`, `profileId`, `managerUsername`,
 `action`, `reason`. Source rows count logical data records starting at 1, even
-when fields span several lines. Actions are `skipped`, `manager_omitted`, and
-`duplicate_ignored`. A skipped profile does not also produce a missing-manager
-notice. No accepted accounts produces assignment headers, an LDIF version header
+when fields span several lines. Actions are `skipped`, `ldif_only`,
+`manager_omitted`, and `duplicate_ignored`. A skipped profile does not also produce
+a missing-manager notice. An invalid status produces a single status-related
+skip notice before role/manager resolution. An LDIF-only account with an
+unresolved manager gets both `ldif_only` and `manager_omitted` review rows.
+No accepted accounts produces assignment headers, an LDIF version header
 without entries, and any relevant review rows; no review issues produces a
 header-only review file.
+The summary distinguishes LDIF accounts, accounts with both role assignments,
+LDIF-only accounts, skipped profiles, invalid-status skips, duplicate rows, and
+omitted managers. If all included accounts are LDIF-only, both assignment files
+contain headers without data rows.
 
 Review these files, then **create the accounts in IdM before importing either
 role-assignment file**. The scripts generate files only; success does not mean

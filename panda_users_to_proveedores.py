@@ -13,9 +13,10 @@ from panda_user_io import UserFileError, parse_delimiter, publish_documents, rea
 
 
 APPLICATION_FIELDS = ('username', 'firstname', 'lastname', 'email', 'isExternal',
-                      'managerUsername', 'template.key', 'area.key', 'level.key')
+                      'managerUsername', 'template.key', 'area.key', 'level.key', 'status')
 PROFILE_FIELDS = ('template.key', 'area.key', 'level.key')
 ACCOUNT_BASE_DN = 'ou=proveedores,ou=accounts,ou=att,o=data'
+ASSOCIATION_DRIVER_DN = 'cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system'
 ACCOUNT_ROLE_DN = ('cn=PANDA-Account,cn=Level10,cn=RoleDefs,cn=RoleConfig,cn=AppConfig,'
                    'cn=User Application Driver,cn=DriverSet1,ou=idm,ou=services,o=system')
 OBJECT_CLASSES = ('CustomUser', 'DirXML-EntitlementRecipient', 'inetOrgPerson',
@@ -71,11 +72,13 @@ def escape_rdn(value: str) -> str:
     return ''.join(escaped)
 
 
-def prepare_accounts(rows: list, roles: dict, managers: dict) -> tuple:
+def prepare_accounts(rows: list, roles: dict, managers: dict,
+                     include_unmapped_users: bool = False) -> tuple:
     accounts, review = [], []
     seen_users, seen_profiles = {}, {}
     counts = {'application': len(rows), 'external': 0, 'accepted': 0,
-              'skipped': 0, 'duplicates': 0, 'omitted_managers': 0}
+              'assigned': 0, 'ldif_only': 0, 'skipped': 0, 'invalid_status': 0,
+              'duplicates': 0, 'omitted_managers': 0}
 
     def notice(number, row, profile_id, action, reason):
         review.append({'sourceRow': number, 'username': row['username'], 'profileId': profile_id,
@@ -88,14 +91,20 @@ def prepare_accounts(rows: list, roles: dict, managers: dict) -> tuple:
         if selector not in ('true', '1'):
             raise ConversionError(f'Application record {number}: isExternal must be true, false, 1, or 0.')
         counts['external'] += 1
+        keys = tuple(row[field] for field in PROFILE_FIELDS)
+        profile_id = '-'.join(keys)
         for field in ('username', 'firstname', 'lastname', 'email'):
             if not row[field].strip():
                 raise ConversionError(f'Application record {number}: {field} must be nonblank.')
         if has_controls(row['username']) or has_controls(row['email']):
             raise ConversionError(f'Application record {number}: username and email must not contain controls.')
-        keys = tuple(row[field] for field in PROFILE_FIELDS)
-        profile_id = '-'.join(keys)
-        fingerprint = tuple(row[field] for field in APPLICATION_FIELDS if field != 'isExternal')
+        status = row['status'].strip().upper()
+        if status not in ('E', 'D'):
+            counts['invalid_status'] += 1
+            notice(number, row, profile_id, 'skipped', 'Invalid application status; expected E or D.')
+            continue
+        fingerprint = tuple(status if field == 'status' else row[field]
+                            for field in APPLICATION_FIELDS if field != 'isExternal')
         username_key = row['username'].casefold()
         if username_key in seen_users:
             if seen_users[username_key] != fingerprint:
@@ -108,11 +117,14 @@ def prepare_accounts(rows: list, roles: dict, managers: dict) -> tuple:
             if profile_id in seen_profiles and seen_profiles[profile_id] != keys:
                 raise ConversionError(f'Application record {number}: different profile keys produce the same profileId.')
             seen_profiles[profile_id] = keys
-        if not all(key.strip() for key in keys) or profile_id not in roles:
-            counts['skipped'] += 1
+        role_dn = roles.get(profile_id) if all(key.strip() for key in keys) else None
+        if role_dn is None:
             reason = 'Blank profile key.' if not all(key.strip() for key in keys) else 'No matching profile role mapping.'
-            notice(number, row, profile_id, 'skipped', reason)
-            continue
+            if not include_unmapped_users:
+                counts['skipped'] += 1
+                notice(number, row, profile_id, 'skipped', reason)
+                continue
+            notice(number, row, profile_id, 'ldif_only', reason)
         manager = row['managerUsername']
         manager_dn = managers.get(manager.casefold()) if manager.strip() else None
         if manager_dn is None:
@@ -121,8 +133,10 @@ def prepare_accounts(rows: list, roles: dict, managers: dict) -> tuple:
             notice(number, row, profile_id, 'manager_omitted', reason)
         accounts.append({**{field: row[field] for field in APPLICATION_FIELDS},
                          'dn': f"cn={escape_rdn(row['username'])},{ACCOUNT_BASE_DN}",
-                         'profileId': profile_id, 'roleDN': roles[profile_id], 'managerDN': manager_dn})
+                         'status': status, 'profileId': profile_id, 'roleDN': role_dn, 'managerDN': manager_dn})
     counts['accepted'] = len(accounts)
+    counts['assigned'] = sum(account['roleDN'] is not None for account in accounts)
+    counts['ldif_only'] = counts['accepted'] - counts['assigned']
     return accounts, review, counts
 
 
@@ -146,9 +160,10 @@ def render_ldif(accounts: list) -> bytes:
     document = ['version: 1\n\n']
     for account in accounts:
         attributes = [('dn', account['dn']), ('cn', account['username']), ('CustApplications', 'PANDA'),
+                      ('DirXML-Associations', ASSOCIATION_DRIVER_DN + '#1#' + account['username']),
                       ('fullName', account['firstname'] + ' ' + account['lastname']),
                       ('givenName', account['firstname']), ('sn', account['lastname']),
-                      ('loginDisabled', 'FALSE'), ('mail', account['email'])]
+                      ('loginDisabled', {'E': 'FALSE', 'D': 'TRUE'}[account['status']]), ('mail', account['email'])]
         if account['managerDN'] is not None:
             attributes.append(('manager', account['managerDN']))
         attributes.extend(('objectClass', name) for name in OBJECT_CLASSES)
@@ -169,10 +184,14 @@ def build_documents(accounts: list, review_rows: list, output_dir: Path, delimit
     dns = [account['dn'] for account in accounts]
     if len(dns) != len(set(dns)):
         raise ConversionError('Accepted accounts must have distinct DNs.')
-    profiles = [{'cn-role-10': account['roleDN'], 'member': account['dn']} for account in accounts]
-    account_roles = [{'cn-role-10': ACCOUNT_ROLE_DN, 'member': account['dn']} for account in accounts]
-    if [row['member'] for row in profiles] != dns or [row['member'] for row in account_roles] != dns:
-        raise ConversionError('Assignment members must match the LDIF account list.')
+    mapped = [account for account in accounts if account['roleDN'] is not None]
+    mapped_dns = [account['dn'] for account in mapped]
+    profiles = [{'cn-role-10': account['roleDN'], 'member': account['dn']} for account in mapped]
+    account_roles = [{'cn-role-10': ACCOUNT_ROLE_DN, 'member': account['dn']} for account in mapped]
+    if ([row['member'] for row in profiles] != mapped_dns
+            or [row['member'] for row in account_roles] != mapped_dns
+            or not set(mapped_dns).issubset(dns)):
+        raise ConversionError('Both assignment lists must match the mapped subset of LDIF accounts.')
     return {output_dir / 'proveedores.ldif': render_ldif(accounts),
             output_dir / 'asignacionesRolesPerfil.csv': render_csv(ASSIGNMENT_FIELDS, profiles, delimiter),
             output_dir / 'asignacionesRolesCuenta.csv': render_csv(ASSIGNMENT_FIELDS, account_roles, delimiter),
@@ -185,6 +204,8 @@ def main(argv=None) -> int:
     parser.add_argument('--role-mapping', type=Path, required=True, help='Profile Id-to-DN CSV (comma-separated by default)')
     parser.add_argument('--idm-users', type=Path, required=True, help='Manager lookup CSV with cn and dn headers')
     parser.add_argument('--output-dir', type=Path, default=Path('.'), help='Provisioning directory (default: current directory)')
+    parser.add_argument('--include-unmapped-users', action='store_true',
+                        help='Include users without a mapped profile in LDIF only; omit them from both role CSVs')
     for flag, default in (('--delimiter', 'tab'), ('--role-delimiter', 'comma'),
                           ('--idm-delimiter', 'tab'), ('--output-delimiter', 'tab')):
         parser.add_argument(flag, type=parse_delimiter, default=default,
@@ -195,12 +216,14 @@ def main(argv=None) -> int:
         roles = load_role_mapping(args.role_mapping, args.role_delimiter)
         managers = load_manager_lookup(args.idm_users, args.idm_delimiter, args.idm_encoding)
         users = read_csv_rows(args.users_csv, APPLICATION_FIELDS, args.delimiter)
-        accounts, review, counts = prepare_accounts(users, roles, managers)
+        accounts, review, counts = prepare_accounts(users, roles, managers, args.include_unmapped_users)
         documents = build_documents(accounts, review, args.output_dir, args.output_delimiter)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         publish_documents(documents, [args.users_csv, args.role_mapping, args.idm_users])
         print(f"{counts['application']} application rows; {counts['external']} external candidates; "
-              f"{counts['accepted']} accepted; {counts['skipped']} skipped profiles; "
+              f"{counts['accepted']} accepted LDIF accounts; {counts['assigned']} assigned accounts; "
+              f"{counts['ldif_only']} LDIF-only accounts; {counts['skipped']} skipped profiles; "
+              f"{counts['invalid_status']} invalid-status skips; "
               f"{counts['duplicates']} duplicate rows; {counts['omitted_managers']} omitted managers.", flush=True)
         for path in documents:
             print(f'Written: {path}', flush=True)
