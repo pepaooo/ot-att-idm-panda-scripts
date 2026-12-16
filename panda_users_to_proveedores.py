@@ -175,7 +175,7 @@ def render_ldif(accounts: list, omit_panda_attributes: bool = False,
     document = ['version: 1\n\n']
     for account in accounts:
         attributes = [('dn', account['dn']), ('cn', account['username'])]
-        if not omit_panda_attributes:
+        if not omit_panda_attributes and account['status'] == 'E':
             attributes.extend([('CustApplications', 'PANDA'),
                                ('DirXML-Associations', ASSOCIATION_DRIVER_DN + '#1#' + account['username'])])
         vendor_code = account.get('cve_vendor', '')

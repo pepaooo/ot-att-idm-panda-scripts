@@ -416,7 +416,7 @@ class ProveedoresTests(unittest.TestCase):
 
     def test_association_uses_original_unicode_username_for_ldif_only_accounts(self):
         username = 'á' * 80 + ',+user'
-        self.user_rows = [account(username, status='D', **{'template.key': 'missing'})]
+        self.user_rows = [account(username, status='E', **{'template.key': 'missing'})]
         self.save()
         self.assertEqual(self.run_cli(['--include-unmapped-users'])[0], 0)
         entry = self.entries()[0]
@@ -449,8 +449,12 @@ class ProveedoresTests(unittest.TestCase):
                 original_entries = self.entries()
                 other_files = {name: (self.output / name).read_bytes() for name in OUTPUTS if name != 'proveedores.ldif'}
                 for entry in original_entries:
-                    self.assertIn('CustApplications', entry)
-                    self.assertIn('DirXML-Associations', entry)
+                    if entry['loginDisabled'] == ['FALSE']:
+                        self.assertIn('CustApplications', entry)
+                        self.assertIn('DirXML-Associations', entry)
+                    else:
+                        self.assertNotIn('CustApplications', entry)
+                        self.assertNotIn('DirXML-Associations', entry)
                 code, _, err = self.run_cli([*flags, '--omit-panda-attributes'])
                 self.assertEqual(code, 0, err)
                 expected_entries = [{name: values for name, values in entry.items()
@@ -581,6 +585,36 @@ class ProveedoresTests(unittest.TestCase):
         self.write_csv(self.users, REQUIRED + ['unused', 'cve_vendor'], [account(cve_vendor='001')])
         self.assertEqual(self.run_cli()[0], 0)
         self.assertEqual(self.entries()[0].get('CustPndVendor'), ['001'])
+
+    def test_panda_attributes_are_only_written_for_enabled_accounts(self):
+        rows = [account('mapped_enabled', status=' e ', cve_vendor='001'),
+                account('mapped_disabled', status='D', cve_vendor='002'),
+                account('unmapped_enabled', status='E', cve_vendor='003', **{'template.key': 'missing'}),
+                account('unmapped_disabled', status=' d ', cve_vendor='004', **{'template.key': 'missing'})]
+        self.write_csv(self.users, REQUIRED + ['unused', 'cve_vendor'], rows)
+        flags = ['--include-unmapped-users']
+        self.assertEqual(self.run_cli(flags)[0], 0)
+        entries = self.entries()
+        self.assertEqual([entry['cn'][0] for entry in entries],
+                         ['mapped_enabled', 'mapped_disabled', 'unmapped_enabled', 'unmapped_disabled'])
+        self.assertEqual([entry['loginDisabled'][0] for entry in entries], ['FALSE', 'TRUE', 'FALSE', 'TRUE'])
+        self.assertEqual([entry['CustPndVendor'][0] for entry in entries], ['001', '002', '003', '004'])
+        for entry in entries:
+            if entry['loginDisabled'] == ['FALSE']:
+                self.assertEqual(entry.get('CustApplications'), ['PANDA'])
+                self.assertEqual(entry.get('DirXML-Associations'), [
+                    'cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#' + entry['cn'][0]])
+            else:
+                self.assertNotIn('CustApplications', entry)
+                self.assertNotIn('DirXML-Associations', entry)
+        other_files = {name: (self.output / name).read_bytes() for name in OUTPUTS if name != 'proveedores.ldif'}
+        self.assertEqual(len(self.read_output('asignacionesRolesPerfil.csv')), 2)
+        self.assertEqual(len(self.read_output('asignacionesRolesCuenta.csv')), 2)
+        self.assertEqual(self.run_cli([*flags, '--omit-panda-attributes'])[0], 0)
+        expected = [{name: values for name, values in entry.items()
+                     if name not in ('CustApplications', 'DirXML-Associations')} for entry in entries]
+        self.assertEqual(self.entries(), expected)
+        self.assertEqual({name: (self.output / name).read_bytes() for name in other_files}, other_files)
 
 
 if __name__ == '__main__':

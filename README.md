@@ -585,15 +585,19 @@ use `cn=PANDA-Account,cn=Level10,cn=RoleDefs,cn=RoleConfig,cn=AppConfig,cn=User 
 The LDIF uses application values for `cn`, `givenName`, `sn` (lastname), `mail`
 (with optional email prefix/suffix), and `fullName` (firstname + a space + lastname). `loginDisabled` comes from the
 application status as described above; IdM status is ignored. Fixed values
-include `CustApplications: PANDA` and the eight specified object classes.
-By default, every LDIF account, including an LDIF-only account, has exactly one association:
+include the eight specified object classes. By default, enabled accounts
+(application status `E`, `loginDisabled: FALSE`) also receive
+`CustApplications: PANDA` and exactly one association, including LDIF-only accounts:
 
 ```text
 DirXML-Associations: cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#<username>
 ```
 
 The association uses the original application username, independently of the
-escaping used in its account DN. `CustPndVendor` is included when the optional
+escaping used in its account DN. Disabled accounts (application status `D`,
+`loginDisabled: TRUE`) omit both `CustApplications` and `DirXML-Associations`.
+They remain in the LDIF and eligible role-assignment files.
+`CustPndVendor` is included when the optional
 application `cve_vendor` value is nonblank; passwords are omitted.
 Add `--omit-panda-attributes` to omit both `CustApplications` and
 `DirXML-Associations` from every generated LDIF entry. This option can be combined
