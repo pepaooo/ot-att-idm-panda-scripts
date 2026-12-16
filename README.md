@@ -509,6 +509,8 @@ Input controls:
 | `--idm-encoding` | `utf-8-sig` | Explicit IdM input encoding |
 | `--include-unmapped-users` | off | Include unmapped users in LDIF only |
 | `--omit-panda-attributes` | off | Omit both `CustApplications` and `DirXML-Associations` from LDIF |
+| `--email-prefix TEXT` | empty | Literal text before the complete LDIF email address |
+| `--email-suffix TEXT` | empty | Literal text after the complete LDIF email address |
 
 Delimiter options accept `tab`, `comma`, or one character other than newline,
 NUL, or double quote (reserved for CSV quoting). Large CSV cells are supported,
@@ -517,6 +519,29 @@ default to UTF-8 and accept a UTF-8 BOM. If the IdM export is a known legacy
 encoding, use an explicit option such as `--idm-encoding cp1252`; there is no
 automatic fallback or replacement of undecodable characters. File names and
 extensions do not determine delimiters or encodings.
+
+Use either email option independently, or both together:
+
+```bash
+python3 panda_users_to_proveedores.py reports/users.csv \
+  --role-mapping reports/panda_role10_mapping.csv \
+  --idm-users reports/idm_allusers_12Dic26.csv \
+  --output-dir reports/proveedores \
+  --email-prefix 'test_' \
+  --email-suffix '.disabled'
+```
+
+For an application email of `vendor@example.test`, this generates
+`mail: test_vendor@example.test.disabled`. The suffix follows the entire address,
+including its domain. These options concatenate literal text and retain the
+original address text; they do not fully replace or anonymize it. Neither option
+parses or normalizes the address. Unicode, punctuation, and spaces are preserved;
+control characters and invalid Unicode are rejected before input files are read.
+Both defaults are empty, preserving the original email. Only LDIF `mail` is
+transformed; source CSVs, account selection, duplicate validation, assignment
+files, and review CSVs are unaffected. The application email still needs to pass
+its existing validation. Both options also work with `--include-unmapped-users`
+and `--omit-panda-attributes`, and transformed values use normal LDIF encoding.
 
 `--role-mapping` requires `Id` and `DN`; the existing `Name` column is ignored.
 Join the exact key triple as `template.key-area.key-level.key`, preserving leading
@@ -552,8 +577,8 @@ accounts. Account
 DNs use `cn=<username>,ou=proveedores,ou=accounts,ou=att,o=data`. Account-role DNs
 use `cn=PANDA-Account,cn=Level10,cn=RoleDefs,cn=RoleConfig,cn=AppConfig,cn=User Application Driver,cn=DriverSet1,ou=idm,ou=services,o=system`.
 
-The LDIF uses application values for `cn`, `givenName`, `sn` (lastname), `mail`,
-and `fullName` (firstname + a space + lastname). `loginDisabled` comes from the
+The LDIF uses application values for `cn`, `givenName`, `sn` (lastname), `mail`
+(with optional email prefix/suffix), and `fullName` (firstname + a space + lastname). `loginDisabled` comes from the
 application status as described above; IdM status is ignored. Fixed values
 include `CustApplications: PANDA` and the eight specified object classes.
 By default, every LDIF account, including an LDIF-only account, has exactly one association:

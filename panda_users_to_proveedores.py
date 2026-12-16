@@ -33,6 +33,16 @@ def has_controls(value: str) -> bool:
     return any(unicodedata.category(char) == 'Cc' for char in value)
 
 
+def parse_email_affix(value: str) -> str:
+    if has_controls(value):
+        raise argparse.ArgumentTypeError('email prefix/suffix must not contain control characters')
+    try:
+        value.encode('utf-8')
+    except UnicodeError:
+        raise argparse.ArgumentTypeError('email prefix/suffix must contain valid Unicode') from None
+    return value
+
+
 def load_role_mapping(path: Path, delimiter: str) -> dict:
     roles = {}
     for number, row in enumerate(read_csv_rows(path, ('Id', 'DN'), delimiter), start=1):
@@ -156,7 +166,8 @@ def ldif_line(name: str, value: str) -> str:
     return '\n'.join(physical) + '\n'
 
 
-def render_ldif(accounts: list, omit_panda_attributes: bool = False) -> bytes:
+def render_ldif(accounts: list, omit_panda_attributes: bool = False,
+                email_prefix: str = '', email_suffix: str = '') -> bytes:
     document = ['version: 1\n\n']
     for account in accounts:
         attributes = [('dn', account['dn']), ('cn', account['username'])]
@@ -165,7 +176,8 @@ def render_ldif(accounts: list, omit_panda_attributes: bool = False) -> bytes:
                                ('DirXML-Associations', ASSOCIATION_DRIVER_DN + '#1#' + account['username'])])
         attributes.extend([('fullName', account['firstname'] + ' ' + account['lastname']),
                       ('givenName', account['firstname']), ('sn', account['lastname']),
-                      ('loginDisabled', {'E': 'FALSE', 'D': 'TRUE'}[account['status']]), ('mail', account['email'])])
+                      ('loginDisabled', {'E': 'FALSE', 'D': 'TRUE'}[account['status']]),
+                      ('mail', email_prefix + account['email'] + email_suffix)])
         if account['managerDN'] is not None:
             attributes.append(('manager', account['managerDN']))
         attributes.extend(('objectClass', name) for name in OBJECT_CLASSES)
@@ -183,7 +195,8 @@ def render_csv(headers: tuple, rows: list, delimiter: str) -> bytes:
 
 
 def build_documents(accounts: list, review_rows: list, output_dir: Path, delimiter: str,
-                    omit_panda_attributes: bool = False) -> dict:
+                    omit_panda_attributes: bool = False, email_prefix: str = '',
+                    email_suffix: str = '') -> dict:
     dns = [account['dn'] for account in accounts]
     if len(dns) != len(set(dns)):
         raise ConversionError('Accepted accounts must have distinct DNs.')
@@ -195,7 +208,8 @@ def build_documents(accounts: list, review_rows: list, output_dir: Path, delimit
             or [row['member'] for row in account_roles] != mapped_dns
             or not set(mapped_dns).issubset(dns)):
         raise ConversionError('Both assignment lists must match the mapped subset of LDIF accounts.')
-    return {output_dir / 'proveedores.ldif': render_ldif(accounts, omit_panda_attributes),
+    return {output_dir / 'proveedores.ldif': render_ldif(accounts, omit_panda_attributes=omit_panda_attributes,
+                                                        email_prefix=email_prefix, email_suffix=email_suffix),
             output_dir / 'asignacionesRolesPerfil.csv': render_csv(ASSIGNMENT_FIELDS, profiles, delimiter),
             output_dir / 'asignacionesRolesCuenta.csv': render_csv(ASSIGNMENT_FIELDS, account_roles, delimiter),
             output_dir / 'revisionProveedores.csv': render_csv(REVIEW_FIELDS, review_rows, delimiter)}
@@ -211,6 +225,10 @@ def main(argv=None) -> int:
                         help='Include users without a mapped profile in LDIF only; omit them from both role CSVs')
     parser.add_argument('--omit-panda-attributes', action='store_true',
                         help='Omit both CustApplications and DirXML-Associations from every LDIF account')
+    parser.add_argument('--email-prefix', type=parse_email_affix, default='', metavar='TEXT',
+                        help='Literal text before the complete LDIF email address (default: empty)')
+    parser.add_argument('--email-suffix', type=parse_email_affix, default='', metavar='TEXT',
+                        help='Literal text after the complete LDIF email address (default: empty)')
     for flag, default in (('--delimiter', 'tab'), ('--role-delimiter', 'comma'),
                           ('--idm-delimiter', 'tab'), ('--output-delimiter', 'tab')):
         parser.add_argument(flag, type=parse_delimiter, default=default,
@@ -223,7 +241,8 @@ def main(argv=None) -> int:
         users = read_csv_rows(args.users_csv, APPLICATION_FIELDS, args.delimiter)
         accounts, review, counts = prepare_accounts(users, roles, managers, args.include_unmapped_users)
         documents = build_documents(accounts, review, args.output_dir, args.output_delimiter,
-                                    omit_panda_attributes=args.omit_panda_attributes)
+                                    omit_panda_attributes=args.omit_panda_attributes,
+                                    email_prefix=args.email_prefix, email_suffix=args.email_suffix)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         publish_documents(documents, [args.users_csv, args.role_mapping, args.idm_users])
         print(f"{counts['application']} application rows; {counts['external']} external candidates; "

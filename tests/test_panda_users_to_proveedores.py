@@ -1,4 +1,6 @@
+import argparse
 import base64
+import copy
 import contextlib
 import csv
 import io
@@ -456,6 +458,78 @@ class ProveedoresTests(unittest.TestCase):
                                     for entry in original_entries]
                 self.assertEqual(self.entries(), expected_entries)
                 self.assertEqual({name: (self.output / name).read_bytes() for name in other_files}, other_files)
+
+    def test_email_affixes_wrap_the_complete_address_only(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        original_entry = self.entries()[0]
+        original_input = self.users.read_bytes()
+        other_files = {name: (self.output / name).read_bytes() for name in OUTPUTS if name != 'proveedores.ldif'}
+        cases = [(['--email-prefix', 'test_'], 'test_vendor@example.test'),
+                 (['--email-suffix', '.disabled'], 'vendor@example.test.disabled'),
+                 (['--email-prefix', 'test_', '--email-suffix', '.disabled'], 'test_vendor@example.test.disabled')]
+        for flags, expected in cases:
+            with self.subTest(flags=flags):
+                code, _, err = self.run_cli(flags)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.entries(), [{**original_entry, 'mail': [expected]}])
+                self.assertEqual(self.users.read_bytes(), original_input)
+                self.assertEqual({name: (self.output / name).read_bytes() for name in other_files}, other_files)
+
+    def test_explicit_empty_email_affixes_preserve_ldif_bytes(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        original = (self.output / 'proveedores.ldif').read_bytes()
+        self.assertEqual(self.run_cli(['--email-prefix', '', '--email-suffix', ''])[0], 0)
+        self.assertEqual((self.output / 'proveedores.ldif').read_bytes(), original)
+
+    def test_email_affixes_compose_with_unmapped_and_attribute_omission_options(self):
+        self.user_rows = [account('mapped'), account('unmapped', **{'template.key': 'missing'})]
+        self.save()
+        flags = ['--include-unmapped-users', '--omit-panda-attributes']
+        self.assertEqual(self.run_cli(flags)[0], 0)
+        other_files = {name: (self.output / name).read_bytes() for name in OUTPUTS if name != 'proveedores.ldif'}
+        self.assertEqual(self.run_cli([*flags, '--email-prefix', 'test_', '--email-suffix', '.disabled'])[0], 0)
+        entries = self.entries()
+        self.assertEqual([entry['cn'][0] for entry in entries], ['mapped', 'unmapped'])
+        for entry in entries:
+            self.assertEqual(entry['mail'], ['test_vendor@example.test.disabled'])
+            self.assertNotIn('CustApplications', entry)
+            self.assertNotIn('DirXML-Associations', entry)
+        self.assertEqual({name: (self.output / name).read_bytes() for name in other_files}, other_files)
+
+    def test_unicode_and_boundary_spaces_in_email_affixes_survive_ldif_folding(self):
+        prefix = ' Á' * 100
+        suffix = 'é.disabled '
+        self.assertEqual(self.run_cli(['--email-prefix', prefix, '--email-suffix', suffix])[0], 0)
+        self.assertEqual(self.entries()[0]['mail'], [(' Á' * 100) + 'vendor@example.testé.disabled '])
+        raw = (self.output / 'proveedores.ldif').read_bytes()
+        self.assertIn(b'mail:: ', raw)
+        self.assertTrue(all(len(line) <= 76 for line in raw.splitlines()))
+
+    def test_email_affix_rendering_does_not_mutate_prepared_accounts(self):
+        accounts, review, _ = converter.prepare_accounts([account()], {'5-VEN-ULOTH': PROFILE_DN},
+                                                       {'boss01': MANAGER_DN})
+        original = copy.deepcopy(accounts)
+        documents = converter.build_documents(accounts, review, self.output, '\t',
+                                              email_prefix='test_', email_suffix='.disabled')
+        self.assertEqual(parse_ldif(documents[self.output / 'proveedores.ldif'])[0]['mail'],
+                         ['test_vendor@example.test.disabled'])
+        self.assertEqual(accounts, original)
+
+    def test_invalid_email_affixes_fail_before_input_reads_or_publication(self):
+        invalid_values = ['bad\n', '\rbad', 'bad\x00', 'bad\t', '\x7fbad', '\ud800']
+        for flag in ('--email-prefix', '--email-suffix'):
+            for value in invalid_values:
+                with self.subTest(flag=flag, value_index=invalid_values.index(value)):
+                    with self.assertRaises(argparse.ArgumentTypeError):
+                        converter.parse_email_affix(value)
+                    with patch('panda_users_to_proveedores.read_csv_rows') as read, \
+                            patch('panda_users_to_proveedores.publish_documents') as publish:
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                            converter.main(['missing-users.csv', '--role-mapping', 'missing-roles.csv',
+                                            '--idm-users', 'missing-idm.csv', flag, value])
+                        self.assertEqual(caught.exception.code, 2)
+                        read.assert_not_called()
+                        publish.assert_not_called()
 
 
 if __name__ == '__main__':
