@@ -531,6 +531,57 @@ class ProveedoresTests(unittest.TestCase):
                         read.assert_not_called()
                         publish.assert_not_called()
 
+    def test_optional_vendor_column_sets_ldif_attribute_without_changing_csv_outputs(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        original_entry = self.entries()[0]
+        other_files = {name: (self.output / name).read_bytes() for name in OUTPUTS if name != 'proveedores.ldif'}
+        for value in ('00123', ' 00Á & Vendor '):
+            with self.subTest(value=value):
+                self.write_csv(self.users, ['cve_vendor'] + REQUIRED + ['unused'],
+                               [account(cve_vendor=value)])
+                original_input = self.users.read_bytes()
+                code, _, err = self.run_cli()
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.entries(), [{**original_entry, 'CustPndVendor': [value]}])
+                self.assertEqual(self.users.read_bytes(), original_input)
+                self.assertEqual({name: (self.output / name).read_bytes() for name in other_files}, other_files)
+
+    def test_blank_vendor_values_omit_attribute(self):
+        for value in ('', ' \t '):
+            with self.subTest(value=value):
+                self.write_csv(self.users, REQUIRED + ['unused', 'cve_vendor'], [account(cve_vendor=value)])
+                self.assertEqual(self.run_cli()[0], 0)
+                self.assertNotIn('CustPndVendor', self.entries()[0])
+
+    def test_vendor_attribute_is_included_for_ldif_only_accounts_with_panda_attributes_omitted(self):
+        rows = [account('mapped', cve_vendor='001'),
+                account('unmapped', cve_vendor='002', **{'template.key': 'missing'})]
+        self.write_csv(self.users, REQUIRED + ['unused', 'cve_vendor'], rows)
+        self.assertEqual(self.run_cli(['--include-unmapped-users', '--omit-panda-attributes'])[0], 0)
+        entries = self.entries()
+        self.assertEqual([entry['cn'][0] for entry in entries], ['mapped', 'unmapped'])
+        self.assertEqual([entry.get('CustPndVendor') for entry in entries], [['001'], ['002']])
+        self.assertTrue(all('CustApplications' not in entry and 'DirXML-Associations' not in entry for entry in entries))
+        self.assertEqual(len(self.read_output('asignacionesRolesCuenta.csv')), 1)
+
+    def test_conflicting_vendor_values_for_duplicate_account_preserve_existing_outputs(self):
+        self.write_csv(self.users, REQUIRED + ['unused', 'cve_vendor'], [account(cve_vendor='001')])
+        self.assertEqual(self.run_cli()[0], 0)
+        before = {name: (self.output / name).read_bytes() for name in OUTPUTS}
+        self.write_csv(self.users, REQUIRED + ['unused', 'cve_vendor'],
+                       [account(cve_vendor='001'), account(cve_vendor='002')])
+        self.assertEqual(self.run_cli()[0], 1)
+        self.assertEqual({name: (self.output / name).read_bytes() for name in OUTPUTS}, before)
+
+    def test_vendor_is_not_taken_from_manager_lookup(self):
+        self.write_csv(self.idm, ['cn', 'dn', 'cve_vendor'],
+                       [{'cn': 'boss01', 'dn': MANAGER_DN, 'cve_vendor': 'wrong-source'}])
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assertNotIn('CustPndVendor', self.entries()[0])
+        self.write_csv(self.users, REQUIRED + ['unused', 'cve_vendor'], [account(cve_vendor='001')])
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assertEqual(self.entries()[0].get('CustPndVendor'), ['001'])
+
 
 if __name__ == '__main__':
     unittest.main()

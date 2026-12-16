@@ -490,6 +490,11 @@ need nonblank username, first name, last name, and email. Unrecognized/blank
 run before replacing outputs. Duplicate identical account data is collapsed and
 reported, ignoring differences in unused columns. Usernames are compared without
 case sensitivity to detect conflicts, but their original spelling is preserved.
+An optional `cve_vendor` column populates LDIF `CustPndVendor` for each included
+account. Missing, empty, or whitespace-only values omit the attribute. Nonblank
+values are preserved exactly as text, including leading zeroes and Unicode;
+they come only from the application users CSV. Conflicting vendor values for a
+duplicate username stop conversion under the existing duplicate-account rule.
 Application status is normalized by stripping surrounding whitespace and
 converting to uppercase: `E` enables login (`loginDisabled: FALSE`), while `D`
 disables it (`loginDisabled: TRUE`). Blank or other status values skip only the
@@ -588,10 +593,12 @@ DirXML-Associations: cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#<u
 ```
 
 The association uses the original application username, independently of the
-escaping used in its account DN. `CustPndVendor` and passwords are omitted.
+escaping used in its account DN. `CustPndVendor` is included when the optional
+application `cve_vendor` value is nonblank; passwords are omitted.
 Add `--omit-panda-attributes` to omit both `CustApplications` and
 `DirXML-Associations` from every generated LDIF entry. This option can be combined
 with `--include-unmapped-users`; role assignments and review CSVs are unaffected.
+It does not suppress `CustPndVendor` when a vendor value is supplied.
 The file has `version: 1`, blank-separated entry records, and no `changetype`
 directives. DN escaping preserves special characters in usernames. LDIF base64
 encoding (`attribute:: ...`) preserves Unicode, line breaks, and other values

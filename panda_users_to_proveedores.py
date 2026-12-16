@@ -113,8 +113,11 @@ def prepare_accounts(rows: list, roles: dict, managers: dict,
             counts['invalid_status'] += 1
             notice(number, row, profile_id, 'skipped', 'Invalid application status; expected E or D.')
             continue
+        vendor_code = row.get('cve_vendor', '')
+        if not vendor_code.strip():
+            vendor_code = ''
         fingerprint = tuple(status if field == 'status' else row[field]
-                            for field in APPLICATION_FIELDS if field != 'isExternal')
+                            for field in APPLICATION_FIELDS if field != 'isExternal') + (vendor_code,)
         username_key = row['username'].casefold()
         if username_key in seen_users:
             if seen_users[username_key] != fingerprint:
@@ -143,7 +146,8 @@ def prepare_accounts(rows: list, roles: dict, managers: dict,
             notice(number, row, profile_id, 'manager_omitted', reason)
         accounts.append({**{field: row[field] for field in APPLICATION_FIELDS},
                          'dn': f"cn={escape_rdn(row['username'])},{ACCOUNT_BASE_DN}",
-                         'status': status, 'profileId': profile_id, 'roleDN': role_dn, 'managerDN': manager_dn})
+                         'status': status, 'cve_vendor': vendor_code,
+                         'profileId': profile_id, 'roleDN': role_dn, 'managerDN': manager_dn})
     counts['accepted'] = len(accounts)
     counts['assigned'] = sum(account['roleDN'] is not None for account in accounts)
     counts['ldif_only'] = counts['accepted'] - counts['assigned']
@@ -174,6 +178,9 @@ def render_ldif(accounts: list, omit_panda_attributes: bool = False,
         if not omit_panda_attributes:
             attributes.extend([('CustApplications', 'PANDA'),
                                ('DirXML-Associations', ASSOCIATION_DRIVER_DN + '#1#' + account['username'])])
+        vendor_code = account.get('cve_vendor', '')
+        if vendor_code.strip():
+            attributes.append(('CustPndVendor', vendor_code))
         attributes.extend([('fullName', account['firstname'] + ' ' + account['lastname']),
                       ('givenName', account['firstname']), ('sn', account['lastname']),
                       ('loginDisabled', {'E': 'FALSE', 'D': 'TRUE'}[account['status']]),
