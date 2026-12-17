@@ -308,9 +308,27 @@ class VendorExportTests(unittest.TestCase):
         row = ET.parse(self.directory / 'MT-Catalogo-vendors.xml').getroot().find('row')
         self.assertEqual([col.text for col in row], [' 001 ', 'UPI  SOLUCIONES\nNext', short])
 
-    def test_normal_mode_requires_real_valid_short_name_and_preserves_reports(self):
+    def test_null_short_name_produces_empty_csv_and_xml_cells_without_flag(self):
+        records = [vendor(short_name=None), vendor(cve='001', short_name='API short name')]
+        self.opener.open.return_value = response(records)
+        code, _, err = self.run_cli()
+        self.assertEqual(code, 0, err)
+        with (self.directory / 'vendors.csv').open(encoding='utf-8', newline='') as handle:
+            self.assertEqual(list(csv.reader(handle)), [
+                ['cve', 'name', 'shortName', 'businessName'],
+                ['OTHER', 'Otro (No listado)', '', ''],
+                ['001', 'Otro (No listado)', 'API short name', '']])
+        rows = ET.parse(self.directory / 'MT-Catalogo-vendors.xml').getroot().findall('row')
+        self.assertEqual(len(rows[0]), 3)
+        self.assertEqual([col.text for col in rows[0]], ['OTHER', 'Otro (No listado)', None])
+        self.assertEqual(rows[1][2].text, 'API short name')
+        payload = [vendor(short_name=None)]
+        self.assertEqual(exporter.validate_vendors(payload)[0]['shortName'], '')
+        self.assertIsNone(payload[0]['shortName'])
+
+    def test_normal_mode_rejects_missing_or_invalid_short_name_and_preserves_reports(self):
         bad_records = [{'cve': 'UPIS', 'name': ' UPI ', 'businessName': None}]
-        bad_records += [vendor(short_name=value) for value in (None, '', ' \t ', 123, {},
+        bad_records += [vendor(short_name=value) for value in ('', ' \t ', 123, {},
                                                               'bad\x00', 'bad\ud800')]
         for bad in bad_records:
             with self.subTest(record=bad):

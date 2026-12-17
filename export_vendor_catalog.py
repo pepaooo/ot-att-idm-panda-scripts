@@ -55,8 +55,10 @@ def validate_vendors(payload, short_name_from_cve: bool = False) -> list:
         if business is not None and not isinstance(business, str):
             raise ExportError(f'Vendor {index}: businessName must be a string or null.')
         short_name = record['cve'] if short_name_from_cve else record.get('shortName')
-        if not isinstance(short_name, str) or not short_name.strip():
-            raise ExportError(f'Vendor {index}: shortName must be a nonblank API string. '
+        if short_name is None and 'shortName' in record:
+            short_name = ''
+        elif not isinstance(short_name, str) or not short_name.strip():
+            raise ExportError(f'Vendor {index}: shortName must be a nonblank API string or null. '
                               'Use --short-name-from-cve only for the temporary workaround.')
         if not valid_xml_text(short_name):
             raise ExportError(f'Vendor {index}: shortName contains invalid XML 1.0 text.')

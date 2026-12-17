@@ -349,9 +349,11 @@ Once the API supplies real short names, **remove the flag**:
 python3 export_vendor_catalog.py --domain YOUR_REAL_DOMAIN --credentials-file /etc/bulk_panda/credentials.json --output-dir reports
 ```
 
-Without the flag, every record must contain a real nonblank string `shortName`;
-missing, null, empty, whitespace-only, or invalid values stop the export before
-either report is replaced. The actual string is used without trimming it.
+Without the flag, a nonblank API `shortName` string is used without trimming it.
+An explicit `shortName: null` produces an empty CSV cell and an empty XML column
+(`<col />`). Missing, empty-string, whitespace-only, or invalid values stop the
+export before either report is replaced. There is no automatic fallback to cve;
+`--short-name-from-cve` still overrides shortName with cve for every vendor.
 
 Authentication uses the same credentials-file login as the profile exporter
 above, including `--auth-url` and the optional `--token` alternative. This API is not
@@ -387,8 +389,9 @@ headers, and response body are not printed.
 
 The entire response is validated before reports are opened. Invalid JSON, missing
 fields, wrong types, invalid Unicode/XML characters, and aliased output files
-cause an error. `cve`, `name`, and effective `shortName` must be nonblank strings;
-`businessName` must be a string or null. Original names are validated before
+cause an error. `cve` and `name` must be nonblank strings; `shortName` must be a
+nonblank string or explicit null (represented as an empty cell unless the cve
+override is selected). `businessName` must be a string or null. Original names are validated before
 trimming; invalid XML characters are rejected rather than silently removed.
 HTTP/network/response-validation failures preserve existing
 reports. Successful exports overwrite both files. Disk-write failures can leave
