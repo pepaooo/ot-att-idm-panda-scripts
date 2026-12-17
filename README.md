@@ -641,3 +641,59 @@ version control. Tests use synthetic data and never call the live API or IdM:
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 ```
+
+## Generate modify LDIF from account LDIF
+
+Use `ldif_to_modify.py` to generate one `changetype: modify` record for every
+input entry, selecting which attributes to copy and whether to add or replace
+their values. It requires Python 3.9+ and `panda_user_io.py` alongside it.
+
+```bash
+python3 ldif_to_modify.py \
+  reports/proveedores/proveedores.ldif \
+  reports/proveedores/proveedores-modify.ldif \
+  --replace mail
+```
+
+For an entry with `mail: test_vendor@example.test.idm`, the generated record is:
+
+```ldif
+dn: cn=vendor01,ou=proveedores,ou=accounts,ou=att,o=data
+changetype: modify
+replace: mail
+mail: test_vendor@example.test.idm
+-
+```
+
+The output begins with `version: 1`. Repeat or combine `--replace ATTRIBUTE` and
+`--add ATTRIBUTE` to select multiple changes in command-line order:
+
+```bash
+python3 ldif_to_modify.py input.ldif modify.ldif \
+  --replace mail \
+  --add CustPndVendor
+```
+
+Every selected attribute must exist in every entry. All its source values are
+copied, including multiple values and empty values; no replacement values are
+invented. Attribute names match without case sensitivity and may include options
+or numeric OIDs. Use `mail` for the email attribute in the generated account
+LDIF: `email` is a different name and is not automatically mapped to `mail`.
+Select each attribute once. `--replace` replaces its existing directory values;
+`--add` requests adding the copied values, so the server may reject values that
+already exist. The script only generates a file and never connects to IdM.
+
+The reader accepts optional `version: 1`, comments, CRLF or LF, a UTF-8 BOM,
+folded lines, and inline plain/Base64 values. DNs are preserved, and text/binary
+attribute bytes are preserved through Base64 encoding and line folding. Input
+must contain entry records, not existing change records. External URL values,
+malformed LDIF, unsupported versions, or duplicate DNs are rejected. A
+version-only empty export generates a version-only output.
+
+Output uses [RFC 2849 modify records](https://www.rfc-editor.org/rfc/rfc2849.txt),
+with a `-` terminator after each attribute operation and blank lines between
+entries. A missing selected attribute or invalid input stops before replacing
+the previous output. The output cannot alias the input, including through links;
+publication uses the existing staged-file helper. Missing output directories are
+created. Exit codes are 0 for success, 1 for input/output errors, and 2 for invalid
+CLI options. Keep the account LDIF and review the generated changes separately.
