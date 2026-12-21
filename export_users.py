@@ -42,11 +42,15 @@ def reject_json_constant(value: str):
     raise ValueError('Nonfinite JSON constant')
 
 
-def fetch_users(url: str, token: str, page_size: int) -> list:
+def fetch_users(url: str, token: str, page_size: int,
+                status: str = None, is_external: str = None) -> list:
     users = []
     parts = urlsplit(url)
+    filters = {key: value for key, value in (('status', status), ('isExternal', is_external))
+               if value is not None}
     query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
-             if key not in ('page', 'size')]
+             if key not in ('page', 'size') and key not in filters]
+    query.extend(filters.items())
     opener = build_opener(NoRedirect())
     expected_total = None
     number = 0
@@ -154,6 +158,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_auth_arguments(parser)
     parser.add_argument('--url', help='Full users endpoint URL (HTTPS); overrides --domain for users')
+    parser.add_argument('--status', type=lambda value: value.strip().upper(), choices=('E', 'D'),
+                        help='Filter API users by status E or D (default: unspecified)')
+    parser.add_argument('--is-external', type=lambda value: value.strip().lower(), choices=('true', 'false'),
+                        help='Filter API users by isExternal true or false (default: unspecified)')
     parser.add_argument('--page-size', type=page_size_argument, default=100, help='Users per page: 1–100 (default: 100)')
     parser.add_argument('--output', type=Path, default=Path('users.csv'), help='Users CSV path (default: users.csv)')
     parser.add_argument('--delimiter', type=parse_delimiter, default='tab', help='tab (default), comma, or one character')
@@ -168,7 +176,8 @@ def main(argv=None) -> int:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         validate_output_paths([args.output], inputs)
         token = args.token if args.token is not None else authenticate(args.credentials_file, args.auth_url)
-        users = fetch_users(args.url, token, args.page_size)
+        users = fetch_users(args.url, token, args.page_size,
+                            status=args.status, is_external=args.is_external)
         headers, rows = flatten_users(users)
         document = render_users_csv(headers, rows, args.delimiter)
         publish_documents({args.output: document}, inputs)

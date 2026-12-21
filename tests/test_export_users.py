@@ -222,6 +222,83 @@ class UsersExportTests(unittest.TestCase):
         self.assertNotIn('successfully', out)
         self.assertEqual(self.output.read_text(), 'old')
 
+    def test_optional_filters_apply_to_every_page_without_local_filtering(self):
+        cases = [(['--status', 'E'], {'status': ['E']}),
+                 (['--status', ' d '], {'status': ['D']}),
+                 (['--is-external', 'true'], {'isExternal': ['true']}),
+                 (['--is-external', ' FALSE '], {'isExternal': ['false']}),
+                 (['--status', ' e ', '--is-external', 'false'],
+                  {'status': ['E'], 'isExternal': ['false']})]
+        for flags, expected in cases:
+            with self.subTest(flags=flags):
+                self.opener.open.reset_mock()
+                self.opener.open.side_effect = [response(page([user()], 0, 2)), response(page([], 1, 2))]
+                code, _, err = self.run_cli(flags)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.opener.open.call_count, 2)
+                for number, call in enumerate(self.opener.open.call_args_list):
+                    self.assertEqual(parse_qs(urlsplit(call.args[0].full_url).query),
+                                     {**expected, 'page': [str(number)], 'size': ['100']})
+                # The mocked API response is exported verbatim even if it differs from the requested filters.
+                self.assertEqual(self.read_csv()[1][0]['username'], 'vendor01')
+                self.assertEqual(self.read_csv()[1][0]['isExternal'], 'true')
+
+    def test_cli_filters_override_only_their_own_url_query_keys(self):
+        url = ('https://real.test/users?status=D&status=E&isExternal=true&isExternal=false'
+               '&tag=a&tag=b&empty=&page=9&size=3')
+        cases = [([], {'status': ['D', 'E'], 'isExternal': ['true', 'false']}),
+                 (['--status', 'E'], {'status': ['E'], 'isExternal': ['true', 'false']}),
+                 (['--is-external', 'false'], {'status': ['D', 'E'], 'isExternal': ['false']}),
+                 (['--status', 'D', '--is-external', 'true'], {'status': ['D'], 'isExternal': ['true']})]
+        for flags, expected in cases:
+            with self.subTest(flags=flags):
+                self.opener.open.return_value = response(page([]))
+                code, _, err = self.run_cli(['--url', url, *flags])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(parse_qs(urlsplit(self.opener.open.call_args.args[0].full_url).query,
+                                          keep_blank_values=True),
+                                 {**expected, 'tag': ['a', 'b'], 'empty': [''], 'page': ['0'], 'size': ['100']})
+
+    def test_invalid_filter_options_fail_before_login_or_output_operations(self):
+        self.output.write_bytes(b'old')
+        cases = [['--status', 'X'], ['--status', ''], ['--status'],
+                 ['--is-external', 'yes'], ['--is-external', '1'],
+                 ['--is-external', ''], ['--is-external']]
+        with patch('export_users.authenticate') as login, \
+                patch('export_users.validate_output_paths') as validate, \
+                patch('export_users.publish_documents') as publish, patch.object(Path, 'mkdir') as mkdir:
+            for flags in cases:
+                with self.subTest(flags=flags):
+                    with self.assertRaises(SystemExit) as caught:
+                        self.run_cli(flags, credentials=True)
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertEqual(self.output.read_bytes(), b'old')
+            login.assert_not_called()
+            validate.assert_not_called()
+            publish.assert_not_called()
+            mkdir.assert_not_called()
+            self.opener.open.assert_not_called()
+
+    def test_filters_do_not_change_login_url(self):
+        with patch('catalog_auth.build_opener') as login:
+            login.return_value.open.return_value = login_response()
+            self.opener.open.side_effect = [response(page([user()], 0, 2)), response(page([], 1, 2))]
+            code, _, err = self.run_cli(['--domain', 'real.test', '--status', 'E', '--is-external', 'false',
+                                         '--auth-url', 'https://login.test/session?tenant=panda'], credentials=True)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(login.return_value.open.call_args.args[0].full_url,
+                             'https://login.test/session?tenant=panda')
+            for number, call in enumerate(self.opener.open.call_args_list):
+                self.assertEqual(call.args[0].full_url,
+                                 f'https://real.test/apiQA/v1/users?status=E&isExternal=false&page={number}&size=100')
+
+    def test_fetch_users_keeps_three_argument_callers_compatible(self):
+        self.opener.open.return_value = response(page([]))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(exporter.fetch_users('https://real.test/users?status=D&isExternal=false', 'SECRET', 1), [])
+        self.assertEqual(self.opener.open.call_args.args[0].full_url,
+                         'https://real.test/users?status=D&isExternal=false&page=0&size=1')
+
 
 if __name__ == '__main__':
     unittest.main()

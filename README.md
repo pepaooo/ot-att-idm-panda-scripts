@@ -424,9 +424,34 @@ to `--credentials-file`; `--auth-url` and `--url` override the full login and
 users endpoint URLs independently of `--domain`. The users endpoint path defaults
 to `/apiQA/v1/users`; the built-in `app.acme.com.mx` host is a placeholder.
 
+To export a subset, specify `--status E` or `--status D`,
+`--is-external true` or `--is-external false`, or both:
+
+```bash
+python3 export_users.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --status E \
+  --is-external false \
+  --output reports/users-internal.csv
+```
+
+This requests `/apiQA/v1/users?status=E&isExternal=false&page=0&size=100`
+on the first page, then retains the same filters for subsequent pages. Use only
+`--status E` to filter by status alone, or only `--is-external false` to filter by
+internal users alone. With neither flag, no extra filters are added. Values
+accept surrounding whitespace and mixed case and are normalized to `E`/`D` and
+`true`/`false`. Invalid values stop before login or output operations. Explicit
+`false` is a filter value, distinct from leaving `--is-external` unspecified.
+
+Explicit filter flags override all matching occurrences of `status` or
+`isExternal` in a custom `--url`. Unspecified filters and all other query values,
+including repeated or blank values, are preserved. Filtering happens in the API;
+the exporter writes all returned records without further local filtering.
+
 The exporter always starts at page zero. `--page-size` defaults to 100 and accepts
-1–100. Existing page/size query parameters are replaced; other query parameters
-are preserved. Duplicate JSON keys and nonfinite JSON constants are rejected.
+1–100. Existing page/size query parameters are replaced. Duplicate JSON keys and
+nonfinite JSON constants are rejected.
 The script collects and validates all pages in memory, discovers
 all user fields, then stages and replaces the output. Request, pagination, or
 serialization failures leave the previous CSV intact. It does not retry or resume.
