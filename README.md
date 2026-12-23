@@ -3,7 +3,7 @@
 Python tools to export PANDA application data and prepare IdM resources, roles,
 catalog mappings, and Proveedores accounts. The converters generate files for
 review and import; they do not apply changes to IdM.
-The status-update command directly enables or disables accounts in the application API.
+The update commands directly change account status or selected data in the application API.
 
 Requires **Python 3.9+**. No additional packages are needed. Run commands from
 the project directory and keep the shared Python modules beside the scripts.
@@ -16,6 +16,7 @@ the project directory and keep the shared Python modules beside the scripts.
 | [export_vendor_catalog.py](export_vendor_catalog.py) | Export vendors to CSV and XML | [Reference](docs/script-reference.md#export-vendors) |
 | [export_users.py](export_users.py) | Export users, optionally filtered by status or external flag | [Reference](docs/script-reference.md#export-users) |
 | [update_user_status.py](update_user_status.py) | Enable/disable application accounts and record each result | [Reference](docs/script-reference.md#update-user-status) |
+| [update_user_data.py](update_user_data.py) | Update selected firstname/lastname/email values from CSV | [Reference](docs/script-reference.md#update-user-data) |
 | [panda_profiles_to_resource_csv.py](panda_profiles_to_resource_csv.py) | Generate resource, Level 10 role, association, and role lookup CSVs | [Reference](docs/script-reference.md#generate-profile-resources-and-roles) |
 | [panda_catalogs_to_xml.py](panda_catalogs_to_xml.py) | Convert template/area/level CSVs to XML mapping tables | [Reference](docs/script-reference.md#convert-catalogs-to-xml) |
 | [panda_roles10_to_mapping_xml.py](panda_roles10_to_mapping_xml.py) | Join roles and approvers into a workflow mapping table | [Reference](docs/script-reference.md#build-the-approvers-mapping) |
@@ -27,7 +28,7 @@ parameter, defaults, and examples. Run any command with `--help` for usage.
 
 ## Credentials
 
-The three exporters and the status updater share the same login mechanism. Copy
+The three exporters and both account updaters share the same login mechanism. Copy
 [credentials.example.json](credentials.example.json) outside the checkout, for
 example to `/etc/bulk_panda/credentials.json`, and replace its placeholders:
 
@@ -65,6 +66,10 @@ python3 update_user_status.py \
 Use `--status E` to enable, or replace `--username` with `--input-file FILE` for
 a CSV containing a `username` header. See the [status updater reference](docs/script-reference.md#update-user-status)
 for CSV delimiters and success/failure/unknown outcomes.
+
+For firstname, lastname, or email updates, use [update_user_data.py](docs/script-reference.md#update-user-data)
+with `--input-file FILE` and repeatable `--field` options. Any blank selected
+value skips the whole account's PUT and is recorded in the results CSV.
 
 ## Common workflow: export users and prepare Proveedores
 

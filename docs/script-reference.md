@@ -11,6 +11,7 @@ Every command supports `-h` / `--help`.
 - [Export vendors](#export-vendors)
 - [Export users](#export-users)
 - [Update user status](#update-user-status)
+- [Update user data](#update-user-data)
 - [Generate profile resources and roles](#generate-profile-resources-and-roles)
 - [Convert catalogs to XML](#convert-catalogs-to-xml)
 - [Build the approvers mapping](#build-the-approvers-mapping)
@@ -23,7 +24,8 @@ Every command supports `-h` / `--help`.
 ## Shared exporter options
 
 These options apply to `export_profile_catalogs.py`, `export_vendor_catalog.py`,
-`export_users.py`, and `update_user_status.py`. Configure the [credentials file](../README.md#credentials)
+`export_users.py`, `update_user_status.py`, and `update_user_data.py`.
+Configure the [credentials file](../README.md#credentials)
 first. Examples use `YOUR_REAL_DOMAIN`: replace it with your actual hostname,
 optionally including `:port`, without `https://` or a path.
 
@@ -35,14 +37,15 @@ optionally including `:port`, without `https://` or a path.
 | `--auth-url URL` | `/apiQA/auth-server/login` on the selected host | Full HTTPS login URL; takes precedence over `--domain` for login |
 | `--url URL` | Script-specific endpoint below | Full HTTPS data URL; takes precedence over `--domain` for data |
 
-The status updater uses a URL template with `{username}` in its path; the
+Both account updaters use URL templates with `{username}` in the path; the
 exporters use ordinary endpoint URLs.
 
-Supply exactly one of `--credentials-file` and `--token`. Each credentials-based
-invocation logs in once by POSTing the JSON credentials and reads the token from
+Supply exactly one of `--credentials-file` and `--token`. A credentials-based
+invocation that needs API access logs in once by POSTing the JSON credentials and reads the token from
 the response header `Authorization: Bearer <token>`. The token stays in memory;
 scripts do not save or print credentials, tokens, or response bodies. A custom
 data `--url` does not change the login URL.
+The account updaters skip login when there are no eligible operations.
 
 Raw tokens must contain only visible ASCII characters without spaces. Full
 endpoint URLs cannot contain embedded credentials, whitespace, control characters,
@@ -309,6 +312,122 @@ outcomes before deciding whether to submit them again.
 Exit codes: 0 when all attempted operations succeed (or there are no inputs),
 1 for any failure/unknown outcome or operational error, and 2 for invalid
 arguments. No live account changes are made by the automated tests.
+
+## Update user data
+
+[`update_user_data.py`](../update_user_data.py) **changes application account data**
+by PUT to `/apiQA/v1/users/{username}`. Select the CSV columns to send using
+repeatable `--field` options. Only `firstname`, `lastname`, and `email` are allowed.
+
+```bash
+python3 update_user_data.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --input-file reports/users.csv \
+  --field firstname \
+  --field email \
+  --output reports/user-data-results.csv
+```
+
+For each eligible row, this sends one JSON object containing just its selected
+CSV values, for example:
+
+```json
+{
+  "firstname": "Alatorre Mod",
+  "email": "vendor@example.test"
+}
+```
+
+The command uses the API's specified selected-field PUT operation. It sends no
+unselected fields, username, status, inferred defaults, or complete user object,
+and does not fetch the existing account. Every input row is considered; the
+CSV's status and external/internal columns do not filter accounts.
+
+Use the [shared authentication options](#shared-exporter-options), plus:
+
+| Option | Default / requirement | Meaning |
+| --- | --- | --- |
+| `--input-file FILE` | Required | UTF-8 CSV with optional BOM; headers must include `username` and all selected fields |
+| `--field NAME` | Required and repeatable | Select `firstname`, `lastname`, or `email`; duplicate selections consolidate in first-selection order |
+| `--delimiter CHAR` | `tab` | Input delimiter: `tab`, `comma`, or one character other than CR, LF, NUL, or double quote |
+| `--url URL` | `https://app.acme.com.mx/apiQA/v1/users/{username}` | Full HTTPS endpoint template with exactly one `{username}` in the path |
+| `--output FILE` | `user-data-results.csv` | UTF-8 comma-separated results, independent of the input delimiter |
+
+Select only email with `--field email`; select all three by repeating the flag
+three times. Reordered and extra named columns are allowed. The default tab
+delimiter works directly with `export_users.py`; use `--delimiter comma` for
+comma-separated input. There is no individual-username mode: values come from
+the CSV. For a custom endpoint, for example:
+
+```bash
+python3 update_user_data.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --url 'https://YOUR_REAL_DOMAIN/custom/users/{username}' \
+  --input-file reports/users.csv \
+  --field email \
+  --output reports/user-data-results.csv
+```
+
+An explicit `--url` overrides the domain for PUT only; login still uses the
+domain or explicit `--auth-url`. Templates use the same URL protections as the
+status updater, including rejection of malformed percent escapes and redirects.
+
+### Data values and skipped accounts
+
+Usernames retain exact spelling, leading/trailing/internal spaces, and Unicode;
+only their URL path value is percent-encoded for transport. Nonblank selected
+values are also copied exactly, without trimming or normalizing email/name text.
+
+If **any selected value is empty or whitespace-only**, skip the whole account
+and name the empty fields in its report row. Do not send a partial subset. For
+example, selecting firstname and email with an empty email produces no PUT,
+even if firstname is populated. Whitespace-only includes tab/newline-only cells.
+Unselected blank columns do not cause skips.
+
+Missing selected headers, malformed CSV, invalid Unicode, empty or
+control-containing usernames, and controls within nonblank selected values stop
+the entire run before authentication or PUT. Unselected values are ignored.
+All-whitespace usernames are preserved; their values are not trimmed to empty.
+Repeated usernames are processed in original order, once per eligible row;
+later rows can overwrite values set by earlier rows for the same account.
+
+### Data update results and partial runs
+
+The results CSV headers are `username,fields,result,httpStatus,message`.
+`username` is original; `fields` is the comma-joined selection, quoted as a CSV
+cell when needed. The report does not include new firstname/lastname/email
+values. A `skipped` result identifies empty selected fields and has no HTTP code.
+Other outcomes match the [status updater](#status-results-and-partial-runs):
+`success` for HTTP 2xx, `failure` for other HTTP codes, and `unknown` for a
+transport/parsing error without a reliable response. HTTP 202 can mean pending
+processing. The command does not independently verify resulting account data.
+
+Validation and input/credentials alias checks precede login. Authenticate once
+only if an eligible row exists. Header-only or all-skipped inputs produce their
+report and totals without login or network requests. Login failures preserve an
+old report. Reports are overwritten on a valid run, their headers are flushed
+before PUT, and every result (including skips) is written and flushed immediately.
+Use distinct report paths to retain prior run history.
+
+Requests are sequential with a 30-second timeout, no redirects, retries, or token
+refresh. Individual HTTP/transport failures do not block later accounts. If report
+writing or flushing fails, stop later requests and warn that the latest operation
+may have no saved result. Previously submitted changes cannot be rolled back.
+Earlier flushed results remain after interruption; resolve unknown/unrecorded
+outcomes before deciding whether to submit them again.
+
+Progress goes to stderr. Final input/skipped/attempted/success/failure/unknown
+counts and report path go to stdout. Exit 0 means no skips/failures/unknowns
+(including an empty input), 1 means any skipped/failed/unknown account or an
+operational error, and 2 means invalid arguments. Credentials, response bodies,
+and new field values are not logged.
+
+For deployment, keep `catalog_auth.py`, `panda_user_io.py`, and
+[`update_user_status.py`](../update_user_status.py) beside this script: it imports
+the existing status command's URL, username, and redirect helpers without changing
+that command's behavior. Tests use simulated responses, never live account updates.
 
 ## Generate profile resources and roles
 
@@ -686,15 +805,18 @@ files should stay outside version control.
 
 The status updater also returns 1 when any operation is failed or unknown;
 its report distinguishes those outcomes from HTTP successes.
+The data updater also returns 1 when any account is skipped because of blank
+selected values, or when an operation is failed or unknown.
 
 Successful runs overwrite selected outputs. Profile CSV, catalog XML, and
-approver XML converters require existing output directories. Exporters, the status
-updater, Proveedores conversion, and modify-LDIF conversion create their output
+approver XML converters require existing output directories. Exporters, both account
+updaters, Proveedores conversion, and modify-LDIF conversion create their output
 directories. Validation failures generally preserve existing reports; filesystem
 failures during direct writes can leave partial files. User export and LDIF
 tools stage output first, but multiple final replacements are not transactional.
-Do not import partial or mixed reports. The status updater writes and flushes
-results incrementally, as described in [partial runs](#status-results-and-partial-runs).
+Do not import partial or mixed reports. Both account updaters write and flush
+results incrementally, as described in [status partial runs](#status-results-and-partial-runs)
+and [data update partial runs](#data-update-results-and-partial-runs).
 
 If a shell reports `--some-option: command not found`, inspect the preceding
 line for a missing trailing `\`; the shell may be treating the next option as a
@@ -708,8 +830,8 @@ These are imported helpers, not standalone commands. Keep them with the scripts.
 
 | Module | Used by | Responsibility |
 | --- | --- | --- |
-| [`catalog_auth.py`](../catalog_auth.py) | All three exporters and status updater | Credentials loading, login, HTTPS/hostname validation, and shared authentication options |
-| [`panda_user_io.py`](../panda_user_io.py) | User export, status updater, Proveedores conversion, modify-LDIF conversion | CSV/delimiter validation, output alias checks, and staged publication helpers; the status updater uses incremental reporting instead |
+| [`catalog_auth.py`](../catalog_auth.py) | All three exporters and both account updaters | Credentials loading, login, HTTPS/hostname validation, and shared authentication options |
+| [`panda_user_io.py`](../panda_user_io.py) | User export, both account updaters, Proveedores conversion, modify-LDIF conversion | CSV/delimiter validation, output alias checks, and staged publication helpers; the account updaters use incremental reporting instead |
 
 ## Tests
 

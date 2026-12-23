@@ -23,7 +23,7 @@ def parse_delimiter(value: str) -> str:
 
 
 def read_csv_rows(path: Path, required: tuple, delimiter: str,
-                  encoding: str = 'utf-8-sig') -> list:
+                  encoding: str = 'utf-8-sig', *, allow_nul: bool = False) -> list:
     """Return rows by exact header names, preserving all string values."""
     previous_limit = csv.field_size_limit()
     limit = sys.maxsize
@@ -36,9 +36,24 @@ def read_csv_rows(path: Path, required: tuple, delimiter: str,
             limit //= 10
     try:
         with path.open(encoding=encoding, newline='') as handle:
-            reader = csv.reader(handle, delimiter=delimiter, strict=True)
+            lines = handle
+            if allow_nul:
+                # Python 3.9/3.10 reject NUL before columns can be selected.
+                # Escape it without changing CSV syntax, then restore every cell
+                # so callers can reject selected controls and ignore unused data.
+                escape, nul_code, literal_code = [char for char in '\ue000\ue001\ue002\ue003'
+                                                  if char != delimiter][:3]
+                lines = (line.replace(escape, escape + literal_code).replace('\0', escape + nul_code)
+                         for line in handle)
+
+                def restore(value):
+                    return value.replace(escape + nul_code, '\0').replace(escape + literal_code, escape)
+
+            reader = csv.reader(lines, delimiter=delimiter, strict=True)
             rows = (row for row in reader if row)
             headers = next(rows, None)
+            if allow_nul and headers is not None:
+                headers = [restore(value) for value in headers]
             if (not headers or any(not name.strip() for name in headers)
                     or len(headers) != len(set(headers)) or not set(required).issubset(headers)):
                 raise UserFileError(f'{path}: require unique named headers including {", ".join(required)}.')
@@ -46,6 +61,8 @@ def read_csv_rows(path: Path, required: tuple, delimiter: str,
             for number, row in enumerate(rows, start=1):
                 if len(row) != len(headers):
                     raise UserFileError(f'{path}: record {number} has a different field count from the header.')
+                if allow_nul:
+                    row = [restore(value) for value in row]
                 records.append(dict(zip(headers, row)))
             return records
     except (UnicodeError, LookupError):
