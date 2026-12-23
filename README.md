@@ -21,6 +21,7 @@ the project directory and keep the shared Python modules beside the scripts.
 | [panda_catalogs_to_xml.py](panda_catalogs_to_xml.py) | Convert template/area/level CSVs to XML mapping tables | [Reference](docs/script-reference.md#convert-catalogs-to-xml) |
 | [panda_roles10_to_mapping_xml.py](panda_roles10_to_mapping_xml.py) | Join roles and approvers into a workflow mapping table | [Reference](docs/script-reference.md#build-the-approvers-mapping) |
 | [panda_users_to_proveedores.py](panda_users_to_proveedores.py) | Generate Proveedores account LDIF, assignments, and a review CSV | [Reference](docs/script-reference.md#generate-proveedores-accounts) |
+| [panda_users_to_panda_attributes.py](panda_users_to_panda_attributes.py) | Generate LDIF adding PANDA attributes to enabled external accounts | [Reference](docs/script-reference.md#add-panda-attributes-to-proveedores) |
 | [ldif_to_modify.py](ldif_to_modify.py) | Convert selected account attributes into add/replace LDIF operations | [Reference](docs/script-reference.md#generate-modify-ldif) |
 
 The [script reference](docs/script-reference.md) documents inputs, outputs, every

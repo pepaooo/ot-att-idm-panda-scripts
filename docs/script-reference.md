@@ -16,6 +16,7 @@ Every command supports `-h` / `--help`.
 - [Convert catalogs to XML](#convert-catalogs-to-xml)
 - [Build the approvers mapping](#build-the-approvers-mapping)
 - [Generate Proveedores accounts](#generate-proveedores-accounts)
+- [Add PANDA attributes to Proveedores](#add-panda-attributes-to-proveedores)
 - [Generate modify LDIF](#generate-modify-ldif)
 - [Operations and troubleshooting](#operations-and-troubleshooting)
 - [Shared Python modules](#shared-python-modules)
@@ -721,6 +722,99 @@ Review all four files, then **create accounts in IdM before importing either
 role-assignment file**. Successful file generation does not mean IdM accepted the
 accounts or assigned the roles.
 
+## Add PANDA attributes to Proveedores
+
+[`panda_users_to_panda_attributes.py`](../panda_users_to_panda_attributes.py) reads
+application users CSV and generates modify LDIF for existing Proveedores accounts,
+adding only `CustApplications` and `DirXML-Associations`. It generates files
+locally and never connects to the API or IdM.
+
+```bash
+python3 panda_users_to_panda_attributes.py reports/users.csv \
+  --output-dir reports/panda-attributes
+```
+
+Only three exact CSV headers are required: `username`, `isExternal`, and `status`.
+Inputs are UTF-8 with optional BOM. Reordered and extra named columns are allowed;
+all unused values are ignored. No role mapping, manager lookup, name, email, or
+vendor data is needed. Profile mapping does not influence selection.
+
+| Argument / option | Default / meaning |
+| --- | --- |
+| `users_csv` | Required positional application users CSV |
+| `--delimiter CHAR` | Input delimiter: `tab` (default), `comma`, or one character other than CR, LF, NUL, or double quote |
+| `--output-dir DIR` | Current directory; missing directories are created |
+| `--output-delimiter CHAR` | Review delimiter: `tab` (default), `comma`, or one character with the same restrictions |
+
+### Attribute selection and review
+
+`isExternal` is stripped and case-folded: `true`/`1` are external, `false`/`0`
+are internal. Internal accounts are counted but have no LDIF or review rows.
+Invalid or blank external selectors stop conversion before replacing outputs.
+External usernames must be nonblank, control-free, and valid Unicode. Preserve
+their exact spelling and spaces; all-whitespace usernames are invalid.
+
+Status is stripped and uppercased. `E` produces a record; `D` is excluded with a
+review reason. Blank/unknown statuses are excluded and reviewed while other rows
+continue. Invalid status is handled before duplicate tracking. Valid-status
+external usernames are compared case-insensitively for duplicates: identical
+consumed data is consolidated in first-occurrence order and reviewed as
+`duplicate_ignored`. Differences in unused columns or equivalent normalized
+statuses do not conflict. Different username spelling or E/D status for the same
+case-insensitive username stops conversion, including when D occurs before E.
+
+| Output | Content |
+| --- | --- |
+| `proveedores-panda-attributes.ldif` | One modify record per eligible unique account |
+| `revisionAtributosPanda.csv` | Headers `sourceRow,username,status,action,reason`; disabled accounts, invalid statuses, and ignored duplicates |
+
+Review `sourceRow` counts logical data records starting at 1, even with multiline
+CSV fields. Review status retains the original input text. Actions are `skipped`
+and `duplicate_ignored`. Summary counts show application/internal/external rows,
+eligible accounts, unique disabled accounts, invalid-status rows, and ignored
+duplicate rows. An identical repeated disabled account counts once as disabled
+and its subsequent copies count as duplicates.
+
+### Attribute LDIF and import
+
+The LDIF begins with `version: 1`, then emits both additions together:
+
+```ldif
+dn: cn=vendor01,ou=proveedores,ou=accounts,ou=att,o=data
+changetype: modify
+add: CustApplications
+CustApplications: PANDA
+-
+add: DirXML-Associations
+DirXML-Associations: cn=MID-PANDA,cn=DriverSet1,ou=idm,ou=services,o=system#1#vendor01
+-
+```
+
+The actual output folds long lines with space-prefixed continuations. Username
+characters are escaped in the DN; the association uses the original username
+after the fixed driver DN and `#1#`. Unicode or special values use Base64 LDIF
+encoding where required. No other attributes, creation operations, replaces,
+deletes, or role assignments are generated.
+
+Accounts must already exist when you import the file; the script does not verify
+their existence. LDAP `add` semantics apply: an importer may reject values already
+present. The script does not inspect existing attributes or make repeated imports
+idempotent. Review the files before importing them through your usual IdM process.
+
+No eligible accounts produces a version-only LDIF and any relevant review rows.
+No review issues produces a header-only CSV. Exit 0 means generation completed,
+including reviewed exclusions; exit 1 means input/validation/write failure; exit
+2 means invalid arguments. Successful reruns overwrite both files.
+
+Both documents are validated and staged before replacement. Input/output and
+output/output aliases, including symlinks/hardlinks, are rejected. Validation or
+staging failure preserves existing outputs. Replacement is not transactional;
+if it fails, rerun successfully before importing potentially mixed versions.
+
+Deploy with `panda_user_io.py`, `panda_users_to_proveedores.py`, and
+`ldif_to_modify.py`: the command imports their existing CSV/publication, DN, and
+LDIF helpers without changing those commands' behavior.
+
 ## Generate modify LDIF
 
 [`ldif_to_modify.py`](../ldif_to_modify.py) reads an entry LDIF and generates one
@@ -810,7 +904,7 @@ selected values, or when an operation is failed or unknown.
 
 Successful runs overwrite selected outputs. Profile CSV, catalog XML, and
 approver XML converters require existing output directories. Exporters, both account
-updaters, Proveedores conversion, and modify-LDIF conversion create their output
+updaters, Proveedores/attribute conversion, and modify-LDIF conversion create their output
 directories. Validation failures generally preserve existing reports; filesystem
 failures during direct writes can leave partial files. User export and LDIF
 tools stage output first, but multiple final replacements are not transactional.
@@ -831,7 +925,7 @@ These are imported helpers, not standalone commands. Keep them with the scripts.
 | Module | Used by | Responsibility |
 | --- | --- | --- |
 | [`catalog_auth.py`](../catalog_auth.py) | All three exporters and both account updaters | Credentials loading, login, HTTPS/hostname validation, and shared authentication options |
-| [`panda_user_io.py`](../panda_user_io.py) | User export, both account updaters, Proveedores conversion, modify-LDIF conversion | CSV/delimiter validation, output alias checks, and staged publication helpers; the account updaters use incremental reporting instead |
+| [`panda_user_io.py`](../panda_user_io.py) | User export, both account updaters, Proveedores/attribute conversion, modify-LDIF conversion | CSV/delimiter validation, output alias checks, and staged publication helpers; the account updaters use incremental reporting instead |
 
 ## Tests
 
