@@ -3,6 +3,7 @@
 Python tools to export PANDA application data and prepare IdM resources, roles,
 catalog mappings, and Proveedores accounts. The converters generate files for
 review and import; they do not apply changes to IdM.
+The status-update command directly enables or disables accounts in the application API.
 
 Requires **Python 3.9+**. No additional packages are needed. Run commands from
 the project directory and keep the shared Python modules beside the scripts.
@@ -14,6 +15,7 @@ the project directory and keep the shared Python modules beside the scripts.
 | [export_profile_catalogs.py](export_profile_catalogs.py) | Export all profiles and template/area/level catalogs | [Reference](docs/script-reference.md#export-profile-catalogs) |
 | [export_vendor_catalog.py](export_vendor_catalog.py) | Export vendors to CSV and XML | [Reference](docs/script-reference.md#export-vendors) |
 | [export_users.py](export_users.py) | Export users, optionally filtered by status or external flag | [Reference](docs/script-reference.md#export-users) |
+| [update_user_status.py](update_user_status.py) | Enable/disable application accounts and record each result | [Reference](docs/script-reference.md#update-user-status) |
 | [panda_profiles_to_resource_csv.py](panda_profiles_to_resource_csv.py) | Generate resource, Level 10 role, association, and role lookup CSVs | [Reference](docs/script-reference.md#generate-profile-resources-and-roles) |
 | [panda_catalogs_to_xml.py](panda_catalogs_to_xml.py) | Convert template/area/level CSVs to XML mapping tables | [Reference](docs/script-reference.md#convert-catalogs-to-xml) |
 | [panda_roles10_to_mapping_xml.py](panda_roles10_to_mapping_xml.py) | Join roles and approvers into a workflow mapping table | [Reference](docs/script-reference.md#build-the-approvers-mapping) |
@@ -25,7 +27,7 @@ parameter, defaults, and examples. Run any command with `--help` for usage.
 
 ## Credentials
 
-The three exporters share the same login mechanism. Copy
+The three exporters and the status updater share the same login mechanism. Copy
 [credentials.example.json](credentials.example.json) outside the checkout, for
 example to `/etc/bulk_panda/credentials.json`, and replace its placeholders:
 
@@ -44,11 +46,25 @@ chmod 600 /etc/bulk_panda/credentials.json
 
 In the examples, replace `YOUR_REAL_DOMAIN` with the real hostname, optionally
 including `:port`, **without** `https://` or a path. The default
-`app.acme.com.mx` is fictitious. Each exporter logs in once, reads the bearer
+`app.acme.com.mx` is fictitious. Each API command logs in once, reads the bearer
 token from the response's Authorization header, and keeps it in memory.
 
 See [shared exporter options](docs/script-reference.md#shared-exporter-options)
 for existing-token authentication and full endpoint overrides.
+
+To disable one account while preserving its exact username:
+
+```bash
+python3 update_user_status.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --status D --username ' vendor name ' \
+  --output reports/status-update-results.csv
+```
+
+Use `--status E` to enable, or replace `--username` with `--input-file FILE` for
+a CSV containing a `username` header. See the [status updater reference](docs/script-reference.md#update-user-status)
+for CSV delimiters and success/failure/unknown outcomes.
 
 ## Common workflow: export users and prepare Proveedores
 

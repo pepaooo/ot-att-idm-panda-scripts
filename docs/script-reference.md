@@ -10,6 +10,7 @@ Every command supports `-h` / `--help`.
 - [Export profile catalogs](#export-profile-catalogs)
 - [Export vendors](#export-vendors)
 - [Export users](#export-users)
+- [Update user status](#update-user-status)
 - [Generate profile resources and roles](#generate-profile-resources-and-roles)
 - [Convert catalogs to XML](#convert-catalogs-to-xml)
 - [Build the approvers mapping](#build-the-approvers-mapping)
@@ -22,7 +23,7 @@ Every command supports `-h` / `--help`.
 ## Shared exporter options
 
 These options apply to `export_profile_catalogs.py`, `export_vendor_catalog.py`,
-and `export_users.py`. Configure the [credentials file](../README.md#credentials)
+`export_users.py`, and `update_user_status.py`. Configure the [credentials file](../README.md#credentials)
 first. Examples use `YOUR_REAL_DOMAIN`: replace it with your actual hostname,
 optionally including `:port`, without `https://` or a path.
 
@@ -33,6 +34,9 @@ optionally including `:port`, without `https://` or a path.
 | `--domain HOST[:PORT]` | Built-in host: `app.acme.com.mx` | Sets the HTTPS host for login and data requests; the built-in host is fictitious |
 | `--auth-url URL` | `/apiQA/auth-server/login` on the selected host | Full HTTPS login URL; takes precedence over `--domain` for login |
 | `--url URL` | Script-specific endpoint below | Full HTTPS data URL; takes precedence over `--domain` for data |
+
+The status updater uses a URL template with `{username}` in its path; the
+exporters use ordinary endpoint URLs.
 
 Supply exactly one of `--credentials-file` and `--token`. Each credentials-based
 invocation logs in once by POSTing the JSON credentials and reads the token from
@@ -199,6 +203,112 @@ All pages are collected in memory before discovering columns and staging output.
 Inconsistent pagination, duplicate JSON keys, nonfinite constants, ambiguous
 flattened names, or invalid data stop the export. Request, validation, and staging
 failures preserve the previous CSV. Empty results produce the standard headers.
+
+## Update user status
+
+[`update_user_status.py`](../update_user_status.py) **changes application account
+status** through PATCH requests. Each request sends `{"status": "D"}` to disable,
+or `{"status": "E"}` to enable. The default endpoint template is
+`https://app.acme.com.mx/apiQA/v1/users/{username}/status`.
+
+Disable one or more accounts using repeated username arguments:
+
+```bash
+python3 update_user_status.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --status D \
+  --username ' vendor name ' \
+  --username 'second user' \
+  --output reports/status-update-results.csv
+```
+
+Or enable accounts listed in an application CSV:
+
+```bash
+python3 update_user_status.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --status E \
+  --input-file reports/users.csv \
+  --output reports/status-update-results.csv
+```
+
+Use the [shared authentication options](#shared-exporter-options), plus:
+
+| Option | Default / requirement | Meaning |
+| --- | --- | --- |
+| `--status E\|D` | Required | One target status for every input; surrounding whitespace/case is normalized |
+| `--username USER` | Repeatable; exactly one input mode required | Exact username; cannot be combined with `--input-file` |
+| `--input-file FILE` | Alternative to `--username` | UTF-8 CSV, optional BOM, with the exact `username` header |
+| `--delimiter CHAR` | `tab` | Input delimiter: `tab`, `comma`, or one character other than CR, LF, NUL, or double quote |
+| `--url URL` | Default template above | Full HTTPS template with exactly one `{username}` placeholder in its path |
+| `--output FILE` | `status-update-results.csv` | UTF-8 **comma-separated** result log, independent of the input delimiter |
+
+Other CSV columns are ignored and may be reordered. CSVs from `export_users.py`
+work directly with the default tab delimiter. For another input delimiter, add
+`--delimiter comma` or `--delimiter ';'`. Every row is processed; there is no
+filtering by `isExternal` or the CSV's current `status` column.
+
+Usernames retain all leading, trailing, and internal spaces, original case,
+Unicode, and duplicates. Each input occurrence is attempted once in input order.
+Only the URL path value is percent-encoded: ` vendor name ` travels as
+`%20vendor%20name%20`, while the report retains the original. Literal percent signs
+are encoded rather than interpreted as existing escapes. Empty usernames,
+control characters, invalid Unicode, and malformed CSV stop before any login or
+PATCH. A header-only CSV produces a header-only report and zero totals without
+login. All-whitespace usernames are preserved rather than trimmed away.
+
+For a different service path, supply a quoted URL template:
+
+```bash
+python3 update_user_status.py \
+  --domain YOUR_REAL_DOMAIN \
+  --credentials-file /etc/bulk_panda/credentials.json \
+  --url 'https://YOUR_REAL_DOMAIN/custom/users/{username}/status' \
+  --status D --username 'vendor name' \
+  --output reports/status-update-results.csv
+```
+
+The placeholder must occur exactly once in the path, never in the host or query;
+other brace placeholders are rejected. Explicit `--url` overrides `--domain`
+for PATCH only; login still uses the domain or explicit `--auth-url`.
+Path percent escapes must be complete hexadecimal triplets (such as `%20`);
+incomplete escapes cannot be combined with the username placeholder.
+
+### Status results and partial runs
+
+The script authenticates once, then processes sequentially with no retries or
+token refresh. HTTPS, redirect rejection, and 30-second timeouts match the
+exporters. It continues after individual HTTP errors, including 401/403, and
+transport errors. It does not fetch the current account state before or after
+PATCH. Summary counts describe HTTP outcomes, not independently verified state.
+
+| Result | Meaning |
+| --- | --- |
+| `success` | HTTP 2xx; the API accepted the request. Empty/non-JSON response bodies are supported; 202 may still mean pending processing |
+| `failure` | Non-2xx response, with its HTTP status code |
+| `unknown` | No reliable response because of a transport error; the server may already have applied the change |
+
+The results header is `username,status,result,httpStatus,message`. `username`
+is the exact original; `status` is the requested E/D value. Unknown outcomes have
+an empty HTTP code. Messages identify HTTP codes or transport categories without
+logging tokens, credentials, or response bodies. Progress goes to stderr; final
+attempted/success/failure/unknown totals and the report path go to stdout.
+
+Input validation and report path/alias checks precede authentication. Login failure
+preserves an existing report. The report is opened and its header flushed before
+the first PATCH; each subsequent result is written and flushed immediately.
+Existing reports are overwritten, so use distinct output paths to retain run
+history. Unlike staged exporter outputs, this file intentionally contains partial
+progress if interrupted. A write/flush failure stops later requests and reports
+that the latest submitted operation may have no saved result. Already submitted
+updates cannot be rolled back by the script. Resolve unknown or unrecorded
+outcomes before deciding whether to submit them again.
+
+Exit codes: 0 when all attempted operations succeed (or there are no inputs),
+1 for any failure/unknown outcome or operational error, and 2 for invalid
+arguments. No live account changes are made by the automated tests.
 
 ## Generate profile resources and roles
 
@@ -574,13 +684,17 @@ files should stay outside version control.
 | `2` | Invalid command-line arguments |
 | `3` | Profile resources/roles converter only: no output flag selected |
 
+The status updater also returns 1 when any operation is failed or unknown;
+its report distinguishes those outcomes from HTTP successes.
+
 Successful runs overwrite selected outputs. Profile CSV, catalog XML, and
-approver XML converters require existing output directories. Exporters,
-Proveedores conversion, and modify-LDIF conversion create their output
+approver XML converters require existing output directories. Exporters, the status
+updater, Proveedores conversion, and modify-LDIF conversion create their output
 directories. Validation failures generally preserve existing reports; filesystem
 failures during direct writes can leave partial files. User export and LDIF
 tools stage output first, but multiple final replacements are not transactional.
-Do not import partial or mixed reports.
+Do not import partial or mixed reports. The status updater writes and flushes
+results incrementally, as described in [partial runs](#status-results-and-partial-runs).
 
 If a shell reports `--some-option: command not found`, inspect the preceding
 line for a missing trailing `\`; the shell may be treating the next option as a
@@ -594,8 +708,8 @@ These are imported helpers, not standalone commands. Keep them with the scripts.
 
 | Module | Used by | Responsibility |
 | --- | --- | --- |
-| [`catalog_auth.py`](../catalog_auth.py) | All three exporters | Credentials loading, login, HTTPS/hostname validation, and shared authentication options |
-| [`panda_user_io.py`](../panda_user_io.py) | User export, Proveedores conversion, modify-LDIF conversion | CSV/delimiter validation, output alias checks, and staged publication |
+| [`catalog_auth.py`](../catalog_auth.py) | All three exporters and status updater | Credentials loading, login, HTTPS/hostname validation, and shared authentication options |
+| [`panda_user_io.py`](../panda_user_io.py) | User export, status updater, Proveedores conversion, modify-LDIF conversion | CSV/delimiter validation, output alias checks, and staged publication helpers; the status updater uses incremental reporting instead |
 
 ## Tests
 
